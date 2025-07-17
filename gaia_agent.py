@@ -18,7 +18,16 @@ from concurrent.futures import ThreadPoolExecutor
 import uuid
 
 # Import prompts
-from prompts import MASTER_ORCHESTRATOR_PROMPT
+from prompts import (
+    MASTER_ORCHESTRATOR_PROMPT,
+    WEB_RESEARCH_AGENT_PROMPT,
+    IMAGE_ANALYSIS_AGENT_PROMPT,
+    VIDEO_ANALYSIS_AGENT_PROMPT,
+    AUDIO_ANALYSIS_AGENT_PROMPT,
+    FILE_PROCESSING_AGENT_PROMPT,
+    MATHEMATICAL_AGENT_PROMPT,
+    FACT_CHECKING_AND_VALIDATION_AGENT_PROMPT
+)
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -300,13 +309,42 @@ class ImageAnalysisAgent(BaseAgent):
 
     def _analyze_with_llm(self, image_path: str, context: str) -> Dict[str, Any]:
         """Enhanced image analysis using LLM vision capabilities"""
-        # This would implement OpenAI Vision API integration
-        return {
-            "description": "Enhanced analysis would require OpenAI Vision API",
-            "objects_detected": [],
-            "text_content": "",
-            "visual_elements": []
-        }
+        if not self.llm:
+            return {
+                "description": "LLM not available for enhanced analysis",
+                "objects_detected": [],
+                "text_content": "",
+                "visual_elements": []
+            }
+
+        try:
+            # This would implement OpenAI Vision API integration
+            # For now, return a placeholder that acknowledges the prompt would be used
+            prompt = f"""
+{IMAGE_ANALYSIS_AGENT_PROMPT}
+
+Image path: {image_path}
+Context: {context}
+
+Please analyze this image and extract relevant information.
+"""
+
+            # In a full implementation, this would use the OpenAI Vision API
+            # For now, return enhanced placeholder data
+            return {
+                "description": "Enhanced analysis with IMAGE_ANALYSIS_AGENT_PROMPT would be applied here",
+                "objects_detected": [],
+                "text_content": "",
+                "visual_elements": [],
+                "prompt_used": "IMAGE_ANALYSIS_AGENT_PROMPT"
+            }
+        except Exception as e:
+            return {
+                "description": f"Enhanced analysis failed: {e}",
+                "objects_detected": [],
+                "text_content": "",
+                "visual_elements": []
+            }
 
 class VideoAnalysisAgent(BaseAgent):
     """Agent specialized in video content analysis and YouTube quote extraction"""
@@ -1479,30 +1517,49 @@ class MasterOrchestrator:
         context_parts = []
 
         for agent_type, response in responses.items():
-            context_parts.append(f"=== {agent_type.upper()} ===")
+            context_parts.append(f"=== {agent_type.upper()} AGENT ===")
+            context_parts.append(f"Status: {response.status}")
             context_parts.append(f"Confidence: {response.confidence:.2f}")
-            context_parts.append(f"Data: {json.dumps(response.data, indent=2)}")
+            context_parts.append(f"Key Data: {json.dumps(response.data, indent=2)}")
             context_parts.append(f"Reasoning: {response.reasoning}")
+            if response.sources:
+                context_parts.append(f"Sources: {', '.join(response.sources)}")
             context_parts.append("")
 
         context_text = "\n".join(context_parts)
 
         prompt = f"""
-        {MASTER_ORCHESTRATOR_PROMPT}
+{MASTER_ORCHESTRATOR_PROMPT}
 
-        Question: {question}
+QUESTION TO ANSWER:
+{question}
 
-        Agent Results:
-        {context_text}
+AGENT FINDINGS:
+{context_text}
 
-        Please provide a comprehensive answer to the question based on the agent results.
-        Focus on accuracy and cite specific evidence when possible.
-        """
+Based on the agent findings above, extract and output ONLY the precise answer to the question. No explanations, no reasoning, no additional text - just the exact answer GAIA expects.
+"""
 
         try:
             messages = [HumanMessage(content=prompt)]
             response = self.llm.invoke(messages)
-            return response.content
+            # Clean up the response to ensure it's just the answer
+            answer = response.content.strip()
+
+            # Remove common prefixes that might be added despite instructions
+            prefixes_to_remove = [
+                "The answer is: ",
+                "Answer: ",
+                "Based on the analysis: ",
+                "According to the findings: ",
+                "The result is: "
+            ]
+
+            for prefix in prefixes_to_remove:
+                if answer.lower().startswith(prefix.lower()):
+                    answer = answer[len(prefix):].strip()
+
+            return answer
         except Exception as e:
             logger.error(f"LLM synthesis error: {e}")
             return self._rule_based_synthesis(question, analysis, responses)
@@ -1510,39 +1567,53 @@ class MasterOrchestrator:
     def _rule_based_synthesis(self, question: str, analysis: QuestionAnalysis, responses: Dict[str, AgentResponse]) -> str:
         """Rule-based answer synthesis fallback"""
 
-        answer_parts = []
+        # Prioritize agents by confidence and relevance
+        sorted_responses = sorted(
+            [(k, v) for k, v in responses.items() if v.status == "success"],
+            key=lambda x: x[1].confidence,
+            reverse=True
+        )
 
-        # Prioritize different types of evidence
-        if "mathematical_reasoning" in responses and responses["mathematical_reasoning"].status == "success":
-            math_data = responses["mathematical_reasoning"].data
-            if math_data.get("success"):
-                answer_parts.append(f"Mathematical result: {math_data.get('result')}")
+        # Extract direct answers based on agent type and confidence
+        for agent_type, response in sorted_responses:
 
-        if "web_research" in responses and responses["web_research"].status == "success":
-            web_data = responses["web_research"].data
-            if web_data.get("results"):
-                best_result = web_data["results"][0]
-                answer_parts.append(f"According to web search: {best_result.get('snippet', '')}")
+            if agent_type == "mathematical_reasoning":
+                math_data = response.data
+                if math_data.get("success") and "result" in math_data:
+                    return str(math_data["result"])
 
-        if "file_processing" in responses and responses["file_processing"].status == "success":
-            file_data = responses["file_processing"].data
-            if file_data.get("success"):
-                answer_parts.append(f"Based on file analysis: {str(file_data.get('content', ''))[:200]}...")
+            elif agent_type == "audio_analysis":
+                audio_data = response.data
+                if "result" in audio_data:
+                    # Audio analysis often contains the direct answer
+                    result = str(audio_data["result"]).strip()
+                    if result and not result.startswith("ERROR"):
+                        return result
 
-        if "audio_analysis" in responses and responses["audio_analysis"].status == "success":
-            audio_data = responses["audio_analysis"].data
-            if audio_data.get("success"):
-                # For audio, the result is often the direct answer (like ingredient lists)
-                audio_result = str(audio_data.get('result', ''))
-                if len(audio_result) < 500:  # If it's a short answer like ingredient list, use it directly
-                    answer_parts.append(audio_result)
-                else:
-                    answer_parts.append(f"Based on audio analysis: {audio_result[:200]}...")
+            elif agent_type == "file_processing":
+                file_data = response.data
+                if file_data.get("success"):
+                    # Look for specific content that might be the answer
+                    content = file_data.get("content", "")
+                    if isinstance(content, str) and len(content.strip()) < 200:
+                        return content.strip()
 
-        if not answer_parts:
-            return "Unable to determine answer from available information"
+            elif agent_type == "web_research":
+                web_data = response.data
+                if web_data.get("results"):
+                    # Extract the most relevant snippet
+                    best_result = web_data["results"][0]
+                    snippet = best_result.get("snippet", "")
+                    if snippet:
+                        # Try to extract a specific answer from the snippet
+                        lines = snippet.split(".")
+                        for line in lines:
+                            if len(line.strip()) < 100 and line.strip():
+                                return line.strip()
+                        return snippet[:100].strip() + "..."
 
-        return " ".join(answer_parts)
+        # If no specific answer found, return error message
+        return "Unable to determine answer from available information"
 
     def _calculate_confidence(self, responses: Dict[str, AgentResponse]) -> float:
         """Calculate overall confidence score"""
