@@ -62,8 +62,10 @@ def run_and_submit_all():
             # Create the multi-agent GAIA implementation
             try:
                 from gaia_agent import GAIAAgent
-                agent = GAIAAgent("gpt-4o-mini")
-                logger.info("✅ Multi-agent GAIA implementation created successfully")
+                # Get model from environment variable with fallback
+                model_name = os.getenv("GAIA_MODEL", "gpt-4.1-2025-04-14")
+                agent = GAIAAgent(model_name)
+                logger.info(f"✅ Multi-agent GAIA implementation created successfully with model: {model_name}")
 
                 # Test the agent
                 test_result = agent.process_question("Test: What is 2+2?")
@@ -126,8 +128,26 @@ def run_and_submit_all():
         logger.info(f"📝 Processing question {i+1}/{total_questions}: {task_id}")
         logger.info(f"Question: {question_text[:150]}...")
 
-        # Check if there's a file to download
+        # Initialize file processing variables
         downloaded_files = []
+        images = []
+        video_urls = []
+
+        # Check for YouTube URLs in the question text
+        youtube_patterns = [
+            r'https?://(?:www\.)?youtube\.com/watch\?v=[\w-]+',
+            r'https?://youtu\.be/[\w-]+',
+            r'https?://(?:www\.)?youtube\.com/embed/[\w-]+'
+        ]
+
+        import re
+        for pattern in youtube_patterns:
+            matches = re.findall(pattern, question_text)
+            if matches:
+                video_urls.extend(matches)
+                logger.info(f"🎬 YouTube URLs detected: {matches}")
+
+        # Check if there's a file to download
         if file_name and file_name.strip():
             logger.info(f"📎 File attached: {file_name}")
             try:
@@ -146,17 +166,45 @@ def run_and_submit_all():
                 with open(file_path, 'wb') as f:
                     f.write(file_response.content)
 
-                downloaded_files.append(file_path)
-                logger.info(f"✅ File downloaded successfully: {file_path}")
+                # Categorize file type for appropriate agent handling
+                file_extension = os.path.splitext(file_name)[1].lower()
+
+                # Image files
+                image_extensions = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.tiff', '.webp']
+                # Audio files
+                audio_extensions = ['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac']
+                # Data files
+                data_extensions = ['.txt', '.json', '.yaml', '.yml', '.csv', '.xlsx', '.xls', '.pdf', '.docx', '.doc']
+
+                if file_extension in image_extensions:
+                    images.append(file_path)
+                    logger.info(f"🖼️ Image file detected: {file_name}")
+                elif file_extension in audio_extensions:
+                    downloaded_files.append(file_path)
+                    logger.info(f"🎵 Audio file detected: {file_name}")
+                elif file_extension in data_extensions:
+                    downloaded_files.append(file_path)
+                    logger.info(f"📊 Data file detected: {file_name}")
+                else:
+                    # Default to treating as data file
+                    downloaded_files.append(file_path)
+                    logger.info(f"📄 File treated as data file: {file_name}")
+
+                logger.info(f"✅ File downloaded and categorized successfully: {file_path}")
 
             except Exception as e:
                 logger.error(f"❌ Failed to download file {file_name}: {e}")
                 # Continue processing without the file
 
         try:
-            # Use enhanced agent calling method with files
+            # Use enhanced agent calling method with proper file categorization
             if hasattr(agent, 'process_question'):
-                result = agent.process_question(question_text, files=downloaded_files)
+                result = agent.process_question(
+                    question=question_text,
+                    files=downloaded_files,
+                    images=images,
+                    video_urls=video_urls
+                )
                 submitted_answer = result.get("answer", "Unable to generate answer")
             else:
                 submitted_answer = agent(question_text, task_id)
@@ -185,7 +233,8 @@ def run_and_submit_all():
             })
 
         # Cleanup downloaded files
-        for file_path in downloaded_files:
+        all_files = downloaded_files + images
+        for file_path in all_files:
             try:
                 import shutil
                 temp_dir = os.path.dirname(file_path)
@@ -262,19 +311,24 @@ with gr.Blocks() as demo:
         1.  **Setup**: Clone this space and add your API keys to `.env` file:
             - `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (required for AI reasoning)
             - `SERPAPI_API_KEY` (optional, for web search capabilities)
+            - `GAIA_MODEL` (optional, defaults to gpt-4.1-2025-04-14)
 
-        2.  **Customize**: Modify the `AdvancedGAIAAgent` class to implement your own tools and reasoning logic.
+        2.  **Customize**: Modify the `GAIAAgent` class to implement your own tools and reasoning logic.
 
         3.  **Login**: Use the Hugging Face login button below.
 
         4.  **Run**: Click 'Run Evaluation & Submit All Answers' to test on all GAIA questions.
 
-        **Agent Capabilities:**
-        - ✅ File download and analysis (PDF, DOCX, images, etc.)
-        - ✅ Web search for current information
-        - ✅ Mathematical calculations
-        - ✅ AI-powered reasoning with OpenAI GPT or Anthropic Claude
-        - ✅ Multi-step problem solving
+        **Enhanced Agent Capabilities:**
+        - ✅ **Multi-Agent Architecture**: Specialized agents for different tasks
+        - ✅ **Smart File Processing**:
+          - 📊 Data files (TXT, JSON, YAML, CSV, XLSX, PDF, DOCX)
+          - 🎵 Audio files (MP3, WAV, M4A, OGG, FLAC, AAC)
+          - 🖼️ Image files (JPG, PNG, GIF, BMP, TIFF, WEBP)
+        - ✅ **YouTube Video Analysis**: Automatic detection and processing of YouTube URLs
+        - ✅ **Web Search**: Current information retrieval via SerpAPI
+        - ✅ **Mathematical Reasoning**: Advanced calculations and problem solving
+        - ✅ **Answer Optimization**: GAIA benchmark compliance with precise output
 
         ---
         **Configuration Status:**
@@ -283,6 +337,11 @@ with gr.Blocks() as demo:
 
     # Show configuration status
     config_status = []
+
+    # Show model configuration
+    model_name = os.getenv("GAIA_MODEL", "gpt-4.1-2025-04-14")
+    config_status.append(f"🤖 Model: {model_name}")
+
     if OPENAI_AVAILABLE and os.getenv("OPENAI_API_KEY"):
         config_status.append("✅ OpenAI API configured")
     elif OPENAI_AVAILABLE:
