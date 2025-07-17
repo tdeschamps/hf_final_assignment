@@ -44,7 +44,7 @@ def run_and_submit_all():
     and displays the results.
     """
     # For local testing, we'll use a placeholder profile
-    username = "test_user"
+    username = "toto_duduche"
 
     # --- Determine HF Space Runtime URL and Repo URL ---
     space_id = os.getenv("SPACE_ID", "test-space") # Get the SPACE_ID for sending link to the code
