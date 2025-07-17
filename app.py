@@ -17,21 +17,12 @@ load_dotenv()
 
 # Import our new agent with fallback
 try:
-    from gaia_agent import create_gaia_agent, ComprehensiveGAIAAgent
+    from gaia_agent import GAIAAgent
     AGENT_AVAILABLE = True
-    logger.info("✅ Comprehensive GAIA agent imported successfully")
+    logger.info("✅ Multi-agent GAIA implementation imported successfully")
 except ImportError as e:
-    logger.warning(f"Could not import comprehensive agent: {e}")
+    logger.error(f"Could not import GAIA agent: {e}")
     AGENT_AVAILABLE = False
-
-    # Try basic agent
-    try:
-        from gaia_agent import GAIAAgent
-        AGENT_AVAILABLE = True
-        logger.info("✅ Basic GAIA agent imported successfully")
-    except ImportError as e2:
-        logger.error(f"Could not import any GAIA agent: {e2}")
-        AGENT_AVAILABLE = False
 
 # Check availability flags
 try:
@@ -67,25 +58,22 @@ def run_and_submit_all():
     # 1. Instantiate Agent with enhanced capabilities
     try:
         if AGENT_AVAILABLE:
-            # Try to create comprehensive agent
+            # Create the multi-agent GAIA implementation
             try:
-                agent = create_gaia_agent("openai")
-                logger.info("✅ Comprehensive GAIA agent created successfully")
+                from gaia_agent import GAIAAgent
+                agent = GAIAAgent("gpt-4o-mini")
+                logger.info("✅ Multi-agent GAIA implementation created successfully")
 
                 # Test the agent
-                test_result = agent.answer_question("Test: What is 2+2?")
-                if "error" not in test_result.lower():
+                test_result = agent.process_question("Test: What is 2+2?")
+                if isinstance(test_result, dict) and test_result.get("answer"):
                     logger.info("✅ Agent test passed")
                 else:
                     raise Exception("Agent test failed")
 
             except Exception as e:
-                logger.warning(f"Comprehensive agent failed: {e}")
-
-                # Fallback to simple agent
-                from gaia_agent import GAIAAgent
-                agent = GAIAAgent()
-                logger.info("✅ Basic GAIA agent created as fallback")
+                logger.warning(f"Multi-agent implementation failed: {e}")
+                return f"❌ Multi-agent GAIA implementation failed: {e}", None
         else:
             return "❌ GAIA Agent not available. Please install missing dependencies.", None
     except Exception as e:
@@ -138,8 +126,9 @@ def run_and_submit_all():
 
         try:
             # Use enhanced agent calling method
-            if hasattr(agent, 'answer_question'):
-                submitted_answer = agent.answer_question(question_text, task_id)
+            if hasattr(agent, 'process_question'):
+                result = agent.process_question(question_text)
+                submitted_answer = result.get("answer", "Unable to generate answer")
             else:
                 submitted_answer = agent(question_text, task_id)
 
