@@ -306,41 +306,56 @@ class ImageAnalysisAgent(BaseAgent):
         }
 
 class VideoAnalysisAgent(BaseAgent):
-    """Agent specialized in video content analysis"""
+    """Agent specialized in video content analysis and YouTube quote extraction"""
 
     def __init__(self):
         super().__init__("VideoAnalysis")
+        self.supported_platforms = ["youtube", "local_file"]
+
+        # Check for video processing dependencies
+        self.yt_dlp_available = self._check_yt_dlp()
+        self.whisper_available = self._check_whisper()
+
+    def _check_yt_dlp(self) -> bool:
+        """Check if yt-dlp is available for YouTube downloads"""
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("yt_dlp")
+            return spec is not None
+        except ImportError:
+            logger.warning("yt-dlp not available for YouTube video processing")
+            return False
+
+    def _check_whisper(self) -> bool:
+        """Check if Whisper is available for transcription"""
+        try:
+            import importlib.util
+            spec = importlib.util.find_spec("whisper")
+            return spec is not None
+        except ImportError:
+            logger.warning("Whisper not available for audio transcription")
+            return False
 
     def execute(self, request: AgentRequest) -> AgentResponse:
         start_time = time.time()
 
         try:
-            video_path = request.input_data.get("video_path", "")
+            input_data = request.input_data
+            context = request.context.get("query_context", {})
 
-            if not os.path.exists(video_path):
-                return self._create_response(
-                    request, "failed", {},
-                    confidence=0.0,
-                    reasoning=f"Video file not found: {video_path}"
-                )
+            # Determine if this is a YouTube URL or local file
+            if isinstance(input_data, str) and ("youtube.com" in input_data or "youtu.be" in input_data):
+                return self._process_youtube_video(input_data, context, request, start_time)
+            elif isinstance(input_data, dict) and "video_path" in input_data:
+                return self._process_local_video(input_data["video_path"], context, request, start_time)
+            else:
+                # Handle legacy format
+                video_path = input_data.get("video_path", input_data if isinstance(input_data, str) else "")
 
-            # Basic video file analysis
-            analysis = {
-                "file_size": os.path.getsize(video_path),
-                "file_extension": os.path.splitext(video_path)[1],
-                "processing_status": "basic_analysis_only"
-            }
-
-            # TODO: Implement video processing with opencv or similar
-
-            return self._create_response(
-                request, "partial",
-                data=analysis,
-                confidence=0.3,
-                reasoning="Basic video file analysis completed",
-                limitations=["Advanced video analysis not implemented"],
-                execution_time=time.time() - start_time
-            )
+                if "youtube.com" in video_path or "youtu.be" in video_path:
+                    return self._process_youtube_video(video_path, context, request, start_time)
+                else:
+                    return self._process_local_video(video_path, context, request, start_time)
 
         except Exception as e:
             return self._create_response(
@@ -349,6 +364,333 @@ class VideoAnalysisAgent(BaseAgent):
                 reasoning=f"Video analysis failed: {str(e)}",
                 execution_time=time.time() - start_time
             )
+
+    def _process_youtube_video(self, video_url: str, context: Dict, request: AgentRequest, start_time: float) -> AgentResponse:
+        """Process YouTube video with specialized quote extraction"""
+
+        if not self.yt_dlp_available:
+            return self._create_response(
+                request, "failed", {},
+                confidence=0.0,
+                reasoning="yt-dlp required for YouTube video processing",
+                limitations=["Install yt-dlp: pip install yt-dlp"],
+                execution_time=time.time() - start_time
+            )
+
+        try:
+            import yt_dlp
+            import tempfile
+            import os
+
+            # Extract video metadata
+            with yt_dlp.YoutubeDL({'quiet': True}) as ydl:
+                info = ydl.extract_info(video_url, download=False)
+
+                video_metadata = {
+                    "title": info.get("title", "Unknown"),
+                    "duration": info.get("duration", 0),
+                    "uploader": info.get("uploader", "Unknown"),
+                    "upload_date": info.get("upload_date", "Unknown"),
+                    "view_count": info.get("view_count", 0),
+                    "video_id": info.get("id", "")
+                }
+
+            # Check if this is a quote extraction request
+            if context.get("type") == "specific_quote":
+                return self._extract_specific_quote(video_url, context, video_metadata, request, start_time)
+            else:
+                return self._general_video_analysis(video_url, video_metadata, request, start_time)
+
+        except Exception as e:
+            return self._create_response(
+                request, "failed", {"error": str(e)},
+                confidence=0.0,
+                reasoning=f"YouTube video processing failed: {str(e)}",
+                execution_time=time.time() - start_time
+            )
+
+    def _extract_specific_quote(self, video_url: str, context: Dict, metadata: Dict, request: AgentRequest, start_time: float) -> AgentResponse:
+        """Extract specific quotes from YouTube video"""
+
+        target_question = context.get("target_question", "")
+        target_speaker = context.get("speaker", "")
+
+        if not self.whisper_available:
+            return self._create_response(
+                request, "failed", {},
+                confidence=0.0,
+                reasoning="Whisper required for quote extraction",
+                limitations=["Install whisper: pip install openai-whisper"],
+                execution_time=time.time() - start_time
+            )
+
+        try:
+            import yt_dlp
+            import whisper
+            import tempfile
+            import difflib
+
+            # Download audio only
+            with tempfile.TemporaryDirectory() as temp_dir:
+                audio_path = os.path.join(temp_dir, "audio.mp3")
+
+                ydl_opts = {
+                    'format': 'bestaudio/best',
+                    'outtmpl': audio_path.replace('.mp3', '.%(ext)s'),
+                    'quiet': True
+                }
+
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    ydl.download([video_url])
+
+                # Find the actual audio file (extension might differ)
+                audio_files = [f for f in os.listdir(temp_dir) if f.startswith("audio")]
+                if not audio_files:
+                    raise Exception("Failed to download audio")
+
+                actual_audio_path = os.path.join(temp_dir, audio_files[0])
+
+                # Transcribe with Whisper
+                model = whisper.load_model("base")  # Use base model for speed
+                result = model.transcribe(actual_audio_path, verbose=False)
+
+                # Extract quotes
+                quote_result = self._find_quote_in_transcript(
+                    result, target_question, target_speaker, metadata
+                )
+
+                confidence = 0.8 if quote_result.get("found") else 0.1
+
+                return self._create_response(
+                    request, "success" if quote_result.get("found") else "partial",
+                    data={
+                        "video_metadata": metadata,
+                        "quote_extraction": quote_result,
+                        "transcript_available": True
+                    },
+                    confidence=confidence,
+                    reasoning=quote_result.get("reasoning", "Quote extraction completed"),
+                    sources=[video_url],
+                    execution_time=time.time() - start_time
+                )
+
+        except Exception as e:
+            return self._create_response(
+                request, "failed", {"error": str(e)},
+                confidence=0.0,
+                reasoning=f"Quote extraction failed: {str(e)}",
+                execution_time=time.time() - start_time
+            )
+
+    def _find_quote_in_transcript(self, transcript_result: Dict, target_question: str, target_speaker: str, metadata: Dict) -> Dict:
+        """Find specific quote in transcript using fuzzy matching"""
+
+        import difflib
+
+        segments = transcript_result.get("segments", [])
+        if not segments:
+            return {
+                "found": False,
+                "reasoning": "No transcript segments available"
+            }
+
+        # Find question segments using fuzzy matching
+        question_matches = []
+        for i, segment in enumerate(segments):
+            text = segment.get("text", "").strip()
+
+            # Calculate similarity
+            similarity = difflib.SequenceMatcher(
+                None,
+                target_question.lower(),
+                text.lower()
+            ).ratio()
+
+            if similarity > 0.6:  # 60% similarity threshold
+                question_matches.append({
+                    "segment_index": i,
+                    "segment": segment,
+                    "similarity": similarity,
+                    "text": text
+                })
+
+        if not question_matches:
+            # Try partial matching for key phrases
+            key_words = target_question.lower().split()
+            for i, segment in enumerate(segments):
+                text = segment.get("text", "").lower()
+                matches = sum(1 for word in key_words if word in text)
+                if matches >= len(key_words) * 0.5:  # At least 50% of words match
+                    question_matches.append({
+                        "segment_index": i,
+                        "segment": segment,
+                        "similarity": matches / len(key_words),
+                        "text": segment.get("text", "").strip()
+                    })
+
+        if not question_matches:
+            return {
+                "found": False,
+                "reasoning": f"Target question '{target_question}' not found in transcript",
+                "transcript_length": len(segments),
+                "search_attempted": True
+            }
+
+        # Sort by similarity and find responses
+        question_matches.sort(key=lambda x: x["similarity"], reverse=True)
+        best_match = question_matches[0]
+
+        # Find response in subsequent segments
+        response_candidates = []
+        start_index = best_match["segment_index"] + 1
+
+        # Look at next 5 segments for responses
+        for i in range(start_index, min(start_index + 5, len(segments))):
+            response_segment = segments[i]
+            response_text = response_segment.get("text", "").strip()
+
+            if len(response_text) > 3:  # Meaningful response
+                response_candidates.append({
+                    "text": response_text,
+                    "start": response_segment.get("start", 0),
+                    "end": response_segment.get("end", 0),
+                    "segment_index": i
+                })
+
+        if not response_candidates:
+            return {
+                "found": False,
+                "reasoning": "Found question but no clear response",
+                "question_found": best_match["text"],
+                "question_timestamp": f"{best_match['segment'].get('start', 0):.1f}s",
+                "similarity": best_match["similarity"]
+            }
+
+        # Return the first substantial response
+        best_response = response_candidates[0]
+
+        return {
+            "found": True,
+            "question": best_match["text"],
+            "question_timestamp": f"{best_match['segment'].get('start', 0):.1f}s",
+            "question_similarity": best_match["similarity"],
+            "quote": best_response["text"],
+            "response_timestamp": f"{best_response['start']:.1f}s",
+            "speaker": target_speaker if target_speaker else "Unknown Speaker",
+            "confidence_score": min(0.9, best_match["similarity"] * 0.8 + 0.2),
+            "reasoning": f"Found question with {best_match['similarity']:.1%} similarity and located response"
+        }
+
+    def _general_video_analysis(self, video_url: str, metadata: Dict, request: AgentRequest, start_time: float) -> AgentResponse:
+        """General video analysis without specific quote extraction"""
+
+        analysis_data = {
+            "video_metadata": metadata,
+            "analysis_type": "general",
+            "transcript_available": self.whisper_available,
+            "processing_capabilities": {
+                "quote_extraction": self.whisper_available,
+                "metadata_extraction": True,
+                "audio_analysis": self.whisper_available
+            }
+        }
+
+        # If Whisper is available, extract basic transcript
+        if self.whisper_available:
+            try:
+                import yt_dlp
+                import whisper
+                import tempfile
+
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    audio_path = os.path.join(temp_dir, "audio.mp3")
+
+                    ydl_opts = {
+                        'format': 'bestaudio/best',
+                        'outtmpl': audio_path.replace('.mp3', '.%(ext)s'),
+                        'quiet': True
+                    }
+
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        ydl.download([video_url])
+
+                    audio_files = [f for f in os.listdir(temp_dir) if f.startswith("audio")]
+                    if audio_files:
+                        actual_audio_path = os.path.join(temp_dir, audio_files[0])
+
+                        model = whisper.load_model("base")
+                        result = model.transcribe(actual_audio_path, verbose=False)
+
+                        analysis_data["transcript"] = {
+                            "text": result.get("text", ""),
+                            "segments_count": len(result.get("segments", [])),
+                            "language": result.get("language", "unknown")
+                        }
+
+            except Exception as e:
+                analysis_data["transcript_error"] = str(e)
+
+        confidence = 0.7 if self.whisper_available else 0.4
+
+        return self._create_response(
+            request, "success",
+            data=analysis_data,
+            confidence=confidence,
+            reasoning="Video metadata and general analysis completed",
+            sources=[video_url],
+            execution_time=time.time() - start_time
+        )
+
+    def _process_local_video(self, video_path: str, context: Dict, request: AgentRequest, start_time: float) -> AgentResponse:
+        """Process local video file"""
+
+        if not os.path.exists(video_path):
+            return self._create_response(
+                request, "failed", {},
+                confidence=0.0,
+                reasoning=f"Video file not found: {video_path}",
+                execution_time=time.time() - start_time
+            )
+
+        # Basic video file analysis
+        analysis = {
+            "file_size": os.path.getsize(video_path),
+            "file_extension": os.path.splitext(video_path)[1],
+            "processing_status": "local_file_analysis"
+        }
+
+        # Enhanced analysis if Whisper is available
+        if self.whisper_available and context.get("type") == "specific_quote":
+            try:
+                import whisper
+
+                model = whisper.load_model("base")
+                result = model.transcribe(video_path, verbose=False)
+
+                target_question = context.get("target_question", "")
+                target_speaker = context.get("speaker", "")
+
+                quote_result = self._find_quote_in_transcript(
+                    result, target_question, target_speaker, {"title": os.path.basename(video_path)}
+                )
+
+                analysis["quote_extraction"] = quote_result
+                confidence = 0.7 if quote_result.get("found") else 0.3
+
+            except Exception as e:
+                analysis["transcription_error"] = str(e)
+                confidence = 0.2
+        else:
+            confidence = 0.3
+
+        return self._create_response(
+            request, "success" if confidence > 0.5 else "partial",
+            data=analysis,
+            confidence=confidence,
+            reasoning="Local video file analysis completed",
+            limitations=["Advanced video analysis requires additional dependencies"] if not self.whisper_available else [],
+            execution_time=time.time() - start_time
+        )
 
 class FileProcessingAgent(BaseAgent):
     """Agent specialized in processing various file formats"""
@@ -891,12 +1233,17 @@ class MasterOrchestrator:
 
         logger.info("Master Orchestrator initialized")
 
-    def process_question(self, question: str, files: List[str] = None, images: List[str] = None) -> GAIAResponse:
+    def process_question(self, question: str, files: List[str] = None, images: List[str] = None, video_urls: List[str] = None) -> GAIAResponse:
         """Main entry point for processing GAIA questions"""
 
         start_time = time.time()
 
         try:
+            # Check if this is a video quote extraction query
+            if self._is_video_quote_query(question, video_urls):
+                return self._process_video_quote_query(question, video_urls[0] if video_urls else None)
+
+            # Standard processing
             # Step 1: Analyze question
             analysis = self.planner.analyze_question(question, files, images)
             logger.info(f"Question analysis completed: {analysis.question_type}, complexity: {analysis.complexity_score:.2f}")
@@ -1079,6 +1426,182 @@ class MasterOrchestrator:
 
         return evidence
 
+    def _is_video_quote_query(self, question: str, video_urls: List[str] = None) -> bool:
+        """Detect if this is a video quote extraction query"""
+        question_lower = question.lower()
+
+        # Check for quote extraction patterns
+        quote_patterns = [
+            "what does",
+            "say in response to",
+            "responds to",
+            "reply to",
+            "answer to",
+            "quote",
+            "dialogue"
+        ]
+
+        has_quote_pattern = any(pattern in question_lower for pattern in quote_patterns)
+        has_video_url = bool(video_urls and any("youtube.com" in url or "youtu.be" in url for url in video_urls))
+
+        return has_quote_pattern and has_video_url
+
+    def _process_video_quote_query(self, question: str, video_url: str) -> GAIAResponse:
+        """Process video quote extraction queries"""
+        start_time = time.time()
+
+        try:
+            # Parse the query to extract components
+            query_components = self._parse_quote_query(question)
+
+            # Create specialized video analysis request
+            video_request = AgentRequest(
+                task_id=f"video_quote_{uuid.uuid4()}",
+                task_type="specific_quote",
+                input_data=video_url,
+                context={
+                    "query_context": {
+                        "type": "specific_quote",
+                        "target_question": query_components.get("target_question", ""),
+                        "speaker": query_components.get("speaker", ""),
+                        "response_type": "dialogue_response"
+                    }
+                }
+            )
+
+            # Execute video analysis
+            video_agent = self.execution_engine.agents.get("video_analysis")
+            if not video_agent:
+                return GAIAResponse(
+                    answer="Video analysis agent not available",
+                    confidence=0.0,
+                    validation_results={"error": "Video agent unavailable"},
+                    evidence_summary={},
+                    execution_time=time.time() - start_time
+                )
+
+            video_response = video_agent.execute(video_request)
+
+            # Format the answer
+            if video_response.status == "success":
+                quote_data = video_response.data.get("quote_extraction", {})
+                if quote_data.get("found"):
+                    answer = self._format_quote_answer(quote_data, query_components)
+                    confidence = quote_data.get("confidence_score", 0.7)
+                else:
+                    answer = f"Could not find the requested quote in the video. {quote_data.get('reasoning', '')}"
+                    confidence = 0.1
+            else:
+                answer = f"Video processing failed: {video_response.reasoning}"
+                confidence = 0.0
+
+            # Create validation summary
+            validation_results = {
+                "video_processed": video_response.status == "success",
+                "quote_found": quote_data.get("found", False) if video_response.status == "success" else False,
+                "processing_method": "youtube_transcript_analysis",
+                "confidence_breakdown": {
+                    "video_access": 0.9 if video_response.status == "success" else 0.0,
+                    "transcript_quality": quote_data.get("confidence_score", 0.0) if video_response.status == "success" else 0.0,
+                    "quote_matching": quote_data.get("question_similarity", 0.0) if video_response.status == "success" else 0.0
+                }
+            }
+
+            # Create evidence summary
+            evidence_summary = {
+                "sources": [video_url],
+                "video_metadata": video_response.data.get("video_metadata", {}),
+                "processing_details": {
+                    "agent_type": "video_analysis",
+                    "query_type": "specific_quote",
+                    "target_components": query_components
+                }
+            }
+
+            return GAIAResponse(
+                answer=answer,
+                confidence=confidence,
+                validation_results=validation_results,
+                evidence_summary=evidence_summary,
+                execution_time=time.time() - start_time
+            )
+
+        except Exception as e:
+            logger.error(f"Video quote processing error: {e}")
+            return GAIAResponse(
+                answer=f"Error processing video quote query: {str(e)}",
+                confidence=0.0,
+                validation_results={"error": str(e)},
+                evidence_summary={},
+                execution_time=time.time() - start_time
+            )
+
+    def _parse_quote_query(self, question: str) -> Dict[str, str]:
+        """Extract key components from quote-seeking questions"""
+        import re
+
+        # Example: "What does Teal'c say in response to 'Isn't that hot?'"
+        components = {}
+
+        # Extract speaker name
+        speaker_patterns = [
+            r'what does ([^\\s]+) say',
+            r'([^\\s]+) says?',
+            r'([^\\s]+) responds?'
+        ]
+
+        for pattern in speaker_patterns:
+            match = re.search(pattern, question.lower())
+            if match:
+                components["speaker"] = match.group(1).title()
+                break
+
+        # Extract target question/phrase in quotes
+        quote_patterns = [
+            r'["\']([^"\']+)["\']',
+            r'"([^"]+)"',
+            r"'([^']+)'"
+        ]
+
+        for pattern in quote_patterns:
+            match = re.search(pattern, question)
+            if match:
+                components["target_question"] = match.group(1)
+                break
+
+        # Extract response context
+        if "in response to" in question.lower():
+            components["query_type"] = "response_quote"
+        elif "says" in question.lower():
+            components["query_type"] = "general_quote"
+        else:
+            components["query_type"] = "unknown"
+
+        return components
+
+    def _format_quote_answer(self, quote_data: Dict, query_components: Dict) -> str:
+        """Format the extracted quote into a proper answer"""
+
+        speaker = query_components.get("speaker", "Speaker")
+        target_question = query_components.get("target_question", "the question")
+        response_quote = quote_data.get("quote", "")
+        timestamp = quote_data.get("response_timestamp", "unknown time")
+
+        if query_components.get("query_type") == "response_quote":
+            answer = f'In response to "{target_question}", {speaker} says: "{response_quote}"'
+        else:
+            answer = f'{speaker} says: "{response_quote}"'
+
+        if timestamp != "unknown time":
+            answer += f" (at {timestamp})"
+
+        # Add confidence information if available
+        question_similarity = quote_data.get("question_similarity", 0)
+        if question_similarity > 0:
+            answer += f" [Question match: {question_similarity:.1%}]"
+
+        return answer
+
 # =============================================================================
 # MAIN GAIA AGENT CLASS (for compatibility)
 # =============================================================================
@@ -1091,7 +1614,7 @@ class GAIAAgent:
         self.model_name = model_name
         logger.info(f"GAIA Agent initialized with model: {model_name}")
 
-    def process_question(self, question: str, files: List[str] = None, images: List[str] = None) -> Dict:
+    def process_question(self, question: str, files: List[str] = None, images: List[str] = None, video_urls: List[str] = None) -> Dict:
         """Process a GAIA question and return formatted response"""
 
         # Handle both string paths and dict formats for compatibility
@@ -1103,8 +1626,19 @@ class GAIAAgent:
                 else:
                     file_paths.append(f)  # Assume it's already a path string
 
+        # Extract video URLs from files if they contain YouTube links
+        if not video_urls:
+            video_urls = []
+
+        # Check if any files are actually video URLs
+        if files:
+            for f in files:
+                file_str = f if isinstance(f, str) else str(f)
+                if "youtube.com" in file_str or "youtu.be" in file_str:
+                    video_urls.append(file_str)
+
         # Process with orchestrator
-        gaia_response = self.orchestrator.process_question(question, file_paths, images)
+        gaia_response = self.orchestrator.process_question(question, file_paths, images, video_urls)
 
         # Format response for compatibility
         return {

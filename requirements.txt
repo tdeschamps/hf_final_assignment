@@ -18,6 +18,10 @@ sympy
 langgraph
 langchain
 langchain-openai
+# Video Processing Dependencies
+yt-dlp
+openai-whisper
+ffmpeg-python
 langchain-anthropic
 langchain-community
 pydantic
