@@ -139,7 +139,7 @@ class BaseAgent(ABC):
         """Initialize LLM for agent"""
         if LANGCHAIN_AVAILABLE and os.getenv("OPENAI_API_KEY"):
             return ChatOpenAI(
-                model="gpt-4o-mini",
+                model="gpt-4.1-2025-04-14",
                 temperature=0.1,
                 api_key=os.getenv("OPENAI_API_KEY")
             )
@@ -1427,7 +1427,7 @@ class ExecutionEngine:
 class MasterOrchestrator:
     """Master Orchestrator that coordinates all specialized agents"""
 
-    def __init__(self, model_name: str = "gpt-4o-mini"):
+    def __init__(self, model_name: str = "gpt-4.1-2025-04-14"):
         self.model_name = model_name
         self.planner = TaskPlanner()
         self.execution_engine = ExecutionEngine()
@@ -1865,7 +1865,7 @@ Based on the agent findings above, extract and output ONLY the precise answer to
 class GAIAAgent:
     """Main GAIA Agent class that wraps the Master Orchestrator"""
 
-    def __init__(self, model_name: str = "gpt-4o-mini"):
+    def __init__(self, model_name: str = "gpt-4.1-2025-04-14"):
         self.orchestrator = MasterOrchestrator(model_name)
         self.model_name = model_name
         logger.info(f"GAIA Agent initialized with model: {model_name}")
