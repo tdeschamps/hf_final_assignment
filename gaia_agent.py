@@ -1558,21 +1558,54 @@ class FileProcessingAgent(BaseAgent):
             return {"analysis_method": "basic", "reason": "LLM not available"}
 
         try:
-            analysis_prompt = f"""
-            File type: {file_type}
-            Content: {content[:2000]}...  # Truncate for context window
+            # Customize prompt based on file type
+            if file_type in ['.xlsx', '.xls']:
+                analysis_prompt = f"""
+                Excel file content analysis:
+                {content[:2000]}
 
-            Question: {question if question else "Please analyze this file content"}
+                Question: {question if question else "Please analyze this Excel data"}
 
-            Please analyze this file content and:
-            1. Summarize the main content and purpose
-            2. Extract key information and data points
-            3. Identify any patterns or insights
-            4. Answer the specific question if provided
-            5. Suggest potential use cases or applications
+                Please analyze this Excel file and:
+                1. Summarize the structure (sheets, columns, data types)
+                2. Extract key numerical data and patterns
+                3. Identify any calculations or formulas that might be relevant
+                4. Answer the specific question using the available data
+                5. Note any limitations in the analysis due to data availability
 
-            Provide actionable insights and structured analysis.
-            """
+                Focus on extracting actionable insights from the tabular data.
+                """
+            elif file_type == '.csv':
+                analysis_prompt = f"""
+                CSV data analysis:
+                {content[:2000]}
+
+                Question: {question if question else "Please analyze this CSV data"}
+
+                Please analyze this CSV data and:
+                1. Identify the data structure and column relationships
+                2. Extract statistical insights and patterns
+                3. Answer the specific question using the data
+                4. Suggest calculations or operations that might be relevant
+
+                Focus on data-driven insights.
+                """
+            else:
+                analysis_prompt = f"""
+                File type: {file_type}
+                Content: {content[:2000]}...  # Truncate for context window
+
+                Question: {question if question else "Please analyze this file content"}
+
+                Please analyze this file content and:
+                1. Summarize the main content and purpose
+                2. Extract key information and data points
+                3. Identify any patterns or insights
+                4. Answer the specific question if provided
+                5. Suggest potential use cases or applications
+
+                Provide actionable insights and structured analysis.
+                """
 
             analysis_result = self._call_llm_with_prompt(analysis_prompt)
 
@@ -1594,19 +1627,46 @@ class FileProcessingAgent(BaseAgent):
             return {}
 
         try:
-            extraction_prompt = f"""
-            Data type: {data_type}
-            Content: {content[:1500]}
+            # Customize extraction based on data type
+            if data_type in ['.xlsx', '.xls']:
+                extraction_prompt = f"""
+                Excel data content: {content[:1500]}
 
-            Please extract structured information from this {data_type} content:
-            1. Main entities or records
-            2. Key attributes and values
-            3. Relationships between data points
-            4. Data quality assessment
-            5. Statistical summary if applicable
+                Please extract and analyze this Excel data:
+                1. Identify all numerical values and their context
+                2. Calculate sums, averages, or other relevant statistics
+                3. Extract key data relationships and patterns
+                4. Identify any formulas or calculations that should be performed
+                5. Provide specific answers to any numerical questions
 
-            Format the response as structured data.
-            """
+                Focus on providing precise numerical results and calculations.
+                """
+            elif data_type == '.csv':
+                extraction_prompt = f"""
+                CSV data content: {content[:1500]}
+
+                Please extract structured information from this CSV:
+                1. Identify data types and statistical summaries
+                2. Calculate relevant aggregations (sums, counts, averages)
+                3. Extract patterns and insights
+                4. Provide specific numerical answers if applicable
+
+                Focus on data analysis and calculations.
+                """
+            else:
+                extraction_prompt = f"""
+                Data type: {data_type}
+                Content: {content[:1500]}
+
+                Please extract structured information from this {data_type} content:
+                1. Main entities or records
+                2. Key attributes and values
+                3. Relationships between data points
+                4. Data quality assessment
+                5. Statistical summary if applicable
+
+                Format the response as structured data.
+                """
 
             extraction_result = self._call_llm_with_prompt(extraction_prompt)
 
@@ -1642,6 +1702,8 @@ class FileProcessingAgent(BaseAgent):
                 data = self._process_json_file(file_path)
             elif file_ext == '.csv':
                 data = self._process_csv_file(file_path)
+            elif file_ext in ['.xlsx', '.xls']:
+                data = self._process_excel_file(file_path)
             elif file_ext == '.pdf':
                 data = self._process_pdf_file(file_path)
             else:
@@ -1655,7 +1717,7 @@ class FileProcessingAgent(BaseAgent):
                 data["llm_analysis"] = llm_analysis
 
                 # Additional structured extraction for certain file types
-                if file_ext in ['.csv', '.json']:
+                if file_ext in ['.csv', '.json', '.xlsx', '.xls']:
                     structured_extraction = self._extract_structured_data_with_llm(
                         str(data.get("content", ""))[:1000], file_ext
                     )
@@ -1719,6 +1781,78 @@ class FileProcessingAgent(BaseAgent):
                 "success": False,
                 "content": ''.join(lines),
                 "note": "pandas not available, showing first 10 lines"
+            }
+
+    def _process_excel_file(self, file_path: str) -> Dict[str, Any]:
+        """Process Excel files (.xlsx, .xls)"""
+        try:
+            import pandas as pd
+
+            # Try to read the Excel file
+            # First, try to read all sheets to get an overview
+            excel_file = pd.ExcelFile(file_path)
+            sheet_names = excel_file.sheet_names
+
+            result = {
+                "success": True,
+                "file_type": "excel",
+                "sheet_names": sheet_names,
+                "total_sheets": len(sheet_names),
+                "sheets_data": {}
+            }
+
+            # Process each sheet (limit to first 3 sheets to avoid overwhelming)
+            for sheet_name in sheet_names[:3]:
+                try:
+                    df = pd.read_excel(file_path, sheet_name=sheet_name)
+                    sheet_data = {
+                        "rows": df.shape[0],
+                        "columns": df.shape[1],
+                        "column_names": list(df.columns),
+                        "data_types": df.dtypes.astype(str).to_dict(),
+                        "sample_data": df.head(5).to_dict('records') if not df.empty else [],
+                        "summary_stats": {}
+                    }
+
+                    # Add summary statistics for numeric columns
+                    numeric_cols = df.select_dtypes(include=['number']).columns
+                    if len(numeric_cols) > 0:
+                        sheet_data["summary_stats"] = df[numeric_cols].describe().to_dict()
+
+                    # Store the actual data for LLM processing (limited to avoid memory issues)
+                    if df.shape[0] <= 1000:  # Only store full data for smaller datasets
+                        sheet_data["full_data"] = df.to_dict('records')
+
+                    result["sheets_data"][sheet_name] = sheet_data
+
+                except Exception as sheet_error:
+                    result["sheets_data"][sheet_name] = {
+                        "error": f"Could not process sheet: {str(sheet_error)}"
+                    }
+
+            # Create a summary content for LLM analysis
+            content_summary = f"Excel file with {len(sheet_names)} sheet(s): {', '.join(sheet_names)}\n"
+            for sheet_name, sheet_data in result["sheets_data"].items():
+                if "error" not in sheet_data:
+                    content_summary += f"\nSheet '{sheet_name}': {sheet_data['rows']} rows, {sheet_data['columns']} columns\n"
+                    content_summary += f"Columns: {', '.join(sheet_data['column_names'])}\n"
+                    if sheet_data.get("sample_data"):
+                        content_summary += f"Sample data: {str(sheet_data['sample_data'][:2])}\n"
+
+            result["content"] = content_summary
+            return result
+
+        except ImportError:
+            return {
+                "success": False,
+                "error": "pandas not available for Excel processing",
+                "note": "Install pandas and openpyxl to process Excel files: pip install pandas openpyxl"
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "error": f"Excel processing failed: {str(e)}",
+                "file_path": file_path
             }
 
     def _process_pdf_file(self, file_path: str) -> Dict[str, Any]:

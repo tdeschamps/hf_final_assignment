@@ -19,7 +19,8 @@ This is an enhanced AI agent designed to tackle GAIA (General AI Assistant) benc
 ## Features
 
 - 🧠 **AI-Powered Reasoning**: Uses OpenAI GPT or Anthropic Claude for intelligent question analysis
-- 📁 **File Processing**: Handles PDF, DOCX, Excel, images, and various text formats
+- 📁 **Enhanced File Processing**: Handles PDF, DOCX, Excel (.xlsx/.xls), CSV, images, and various text formats
+- 🖼️ **Advanced Image Analysis**: Specialized chess position analysis and visual reasoning capabilities
 - 🔍 **Web Search**: Real-time information retrieval using SerpAPI
 - 🧮 **Mathematical Calculations**: Symbolic math using SymPy
 - 🔧 **Multi-Tool Integration**: Combines multiple tools for complex problem solving
