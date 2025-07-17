@@ -463,7 +463,7 @@ QUOTE EXTRACTION WORKFLOW:
 RESPONSE FORMAT:
 - Video metadata (title, duration, uploader, date)
 - Target question and similarity score
-- Extracted quote with speaker identification  
+- Extracted quote with speaker identification
 - Response timestamp and confidence assessment
 - Surrounding context and dialogue flow
 - Processing method and quality indicators

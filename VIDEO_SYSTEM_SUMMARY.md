@@ -105,7 +105,7 @@ Input: "What does Teal'c say in response to 'Isn't that hot?'"
 URL: https://www.youtube.com/watch?v=1htKBjuUWec
 
 Parsed Components:
-├── Speaker: "Teal'c"  
+├── Speaker: "Teal'c"
 ├── Target Question: "Isn't that hot?"
 ├── Query Type: "response_quote"
 └── Video Source: YouTube
@@ -123,7 +123,7 @@ Expected Output (with dependencies):
 ### Hugging Face Integration
 The system is **production-ready** for Hugging Face Spaces deployment:
 
-1. **Environment Setup**: 
+1. **Environment Setup**:
    ```bash
    pip install yt-dlp openai-whisper ffmpeg-python
    ```

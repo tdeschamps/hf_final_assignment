@@ -116,6 +116,7 @@ def run_and_submit_all():
     for i, item in enumerate(questions_data):
         task_id = item.get("task_id")
         question_text = item.get("question")
+        full_item = item  # Optional full item for context
 
         if not task_id or question_text is None:
             logger.warning(f"Skipping item with missing task_id or question: {item}")
@@ -123,6 +124,7 @@ def run_and_submit_all():
 
         logger.info(f"📝 Processing question {i+1}/{total_questions}: {task_id}")
         logger.info(f"Question: {question_text[:150]}...")
+        logger.info(f"Full item: {full_item}")
 
         try:
             # Use enhanced agent calling method
