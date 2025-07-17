@@ -2437,7 +2437,17 @@ class ExecutionEngine:
             # Collect results for this priority level
             for agent_type, future in futures.items():
                 try:
-                    response = future.result(timeout=30)
+                    # Set timeout based on agent type - some agents need more time
+                    if agent_type == "image_analysis":
+                        timeout = 120  # 2 minutes for image analysis
+                        logger.info(f"Using extended timeout of {timeout}s for image analysis")
+                    elif agent_type in ["video_analysis", "audio_analysis"]:
+                        timeout = 180  # 3 minutes for video/audio analysis
+                        logger.info(f"Using extended timeout of {timeout}s for {agent_type}")
+                    else:
+                        timeout = 60  # 1 minute for other agents
+
+                    response = future.result(timeout=timeout)
                     results[agent_type] = response
 
                     # Update context with results for next priority level
@@ -2445,6 +2455,8 @@ class ExecutionEngine:
                         context[f"{agent_type}_results"] = response.data
 
                 except Exception as e:
+                    if "TimeoutError" in str(type(e)):
+                        logger.error(f"Agent {agent_type} timed out after {timeout}s")
                     logger.error(f"Agent {agent_type} failed: {e}")
                     results[agent_type] = AgentResponse(
                         agent_type=agent_type,
