@@ -32,7 +32,7 @@ def test_question_processing():
     try:
         from gaia_agent import GAIAAgent
         agent = GAIAAgent()
-        
+
         # Simple test question
         result = agent.process_question("What is 2 + 2?")
         print(f"✅ Question processing successful")
@@ -47,24 +47,24 @@ def main():
     """Run all tests"""
     print("🚀 Testing Multi-Agent GAIA Implementation")
     print("=" * 50)
-    
+
     tests = [
         ("Import Test", test_import),
         ("Initialization Test", test_initialization),
         ("Question Processing Test", test_question_processing)
     ]
-    
+
     passed = 0
     total = len(tests)
-    
+
     for test_name, test_func in tests:
         print(f"\n📋 {test_name}:")
         if test_func():
             passed += 1
-        
+
     print("\n" + "=" * 50)
     print(f"🎯 Results: {passed}/{total} tests passed")
-    
+
     if passed == total:
         print("🎉 All tests passed! Multi-agent implementation is working.")
     else:

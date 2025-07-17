@@ -166,7 +166,7 @@ WORKFLOW:
 6. ANSWER SYNTHESIS: Generate final answer with confidence score
 7. VALIDATION: Cross-check answer against original question
 
-RESPONSE FORMAT:
+INTERMEDIATE STEPS:
 Always structure your response as:
 - **Analysis**: Question breakdown and approach
 - **Evidence**: Key findings from sub-agents
@@ -174,6 +174,9 @@ Always structure your response as:
 - **Answer**: Final answer with confidence (0-100%)
 - **Validation**: Verification against question requirements
 - **Final Answer**: The precise answer to the question
+
+RESPONSE FORMAT:
+  - The precise answer to the question (without any additional explanation)
 
 CRITICAL RULES:
 - Never guess or make assumptions without evidence

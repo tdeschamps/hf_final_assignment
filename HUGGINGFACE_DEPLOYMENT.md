@@ -39,7 +39,7 @@ Your space will automatically start at: `https://huggingface.co/spaces/YOUR_USER
 
 ### Core Files (Required)
 - `app.py` - Main Gradio interface
-- `gaia_agent.py` - Multi-agent implementation  
+- `gaia_agent.py` - Multi-agent implementation
 - `prompts.py` - Agent-specific prompts
 - `requirements.txt` - Python dependencies
 
@@ -52,7 +52,7 @@ Your space will automatically start at: `https://huggingface.co/spaces/YOUR_USER
 
 ✅ **Master Orchestrator Pattern** - Coordinates 6 specialized agents
 ✅ **Multi-Modal Capabilities** - Text, images, videos, files, web search
-✅ **Confidence Scoring** - 0.0-1.0 reliability assessment  
+✅ **Confidence Scoring** - 0.0-1.0 reliability assessment
 ✅ **Quality Control** - Validation agents and evidence tracking
 ✅ **Graceful Degradation** - Works even without optional dependencies
 ✅ **Production Ready** - Comprehensive error handling and logging
