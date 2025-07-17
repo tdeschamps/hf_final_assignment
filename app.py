@@ -2,23 +2,46 @@ import os
 import gradio as gr
 import requests
 import pandas as pd
+import logging
 from dotenv import load_dotenv
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 # Load environment variables
 load_dotenv()
 
-# Import our new agent
+# Import our new agent with fallback
 try:
-    from gaia_agent import create_gaia_agent, OPENAI_AVAILABLE, ANTHROPIC_AVAILABLE, SERPAPI_AVAILABLE, TOOLS_AVAILABLE
+    from gaia_agent import create_gaia_agent, ComprehensiveGAIAAgent
     AGENT_AVAILABLE = True
+    logger.info("✅ Comprehensive GAIA agent imported successfully")
 except ImportError as e:
-    print(f"Warning: Could not import gaia_agent: {e}")
+    logger.warning(f"Could not import comprehensive agent: {e}")
     AGENT_AVAILABLE = False
+
+    # Try basic agent
+    try:
+        from gaia_agent import GAIAAgent
+        AGENT_AVAILABLE = True
+        logger.info("✅ Basic GAIA agent imported successfully")
+    except ImportError as e2:
+        logger.error(f"Could not import any GAIA agent: {e2}")
+        AGENT_AVAILABLE = False
+
+# Check availability flags
+try:
+    from gaia_agent import OPENAI_AVAILABLE, ANTHROPIC_AVAILABLE, SERPAPI_AVAILABLE, TOOLS_AVAILABLE
+except ImportError:
     # Fallback checks
-    OPENAI_AVAILABLE = False
-    ANTHROPIC_AVAILABLE = False
-    SERPAPI_AVAILABLE = False
-    TOOLS_AVAILABLE = False
+    OPENAI_AVAILABLE = bool(os.getenv("OPENAI_API_KEY"))
+    ANTHROPIC_AVAILABLE = bool(os.getenv("ANTHROPIC_API_KEY"))
+    SERPAPI_AVAILABLE = bool(os.getenv("SERPAPI_API_KEY"))
+    TOOLS_AVAILABLE = True
 
 # (Keep Constants as is)
 # --- Constants ---
@@ -41,12 +64,30 @@ def run_and_submit_all():
     questions_url = f"{api_url}/questions"
     submit_url = f"{api_url}/submit"
 
-    # 1. Instantiate Agent
+    # 1. Instantiate Agent with enhanced capabilities
     try:
         if AGENT_AVAILABLE:
-            agent = create_gaia_agent()
+            # Try to create comprehensive agent
+            try:
+                agent = create_gaia_agent("openai")
+                logger.info("✅ Comprehensive GAIA agent created successfully")
+
+                # Test the agent
+                test_result = agent.answer_question("Test: What is 2+2?")
+                if "error" not in test_result.lower():
+                    logger.info("✅ Agent test passed")
+                else:
+                    raise Exception("Agent test failed")
+
+            except Exception as e:
+                logger.warning(f"Comprehensive agent failed: {e}")
+
+                # Fallback to simple agent
+                from gaia_agent import GAIAAgent
+                agent = GAIAAgent()
+                logger.info("✅ Basic GAIA agent created as fallback")
         else:
-            return "GAIA Agent not available. Please install missing dependencies.", None
+            return "❌ GAIA Agent not available. Please install missing dependencies.", None
     except Exception as e:
         print(f"Error instantiating agent: {e}")
         return f"Error initializing agent: {e}", None
@@ -76,27 +117,63 @@ def run_and_submit_all():
         print(f"An unexpected error occurred fetching questions: {e}")
         return f"An unexpected error occurred fetching questions: {e}", None
 
-    # 3. Run your Agent
+    # 3. Run your Agent with enhanced capabilities
     results_log = []
     answers_payload = []
-    print(f"Running agent on {len(questions_data)} questions...")
-    for item in questions_data:
+    logger.info(f"🚀 Running enhanced agent on {len(questions_data)} questions...")
+
+    successful_answers = 0
+    total_questions = len(questions_data)
+
+    for i, item in enumerate(questions_data):
         task_id = item.get("task_id")
         question_text = item.get("question")
+
         if not task_id or question_text is None:
-            print(f"Skipping item with missing task_id or question: {item}")
+            logger.warning(f"Skipping item with missing task_id or question: {item}")
             continue
+
+        logger.info(f"📝 Processing question {i+1}/{total_questions}: {task_id}")
+        logger.info(f"Question: {question_text[:150]}...")
+
         try:
-            submitted_answer = agent(question_text, task_id)
+            # Use enhanced agent calling method
+            if hasattr(agent, 'answer_question'):
+                submitted_answer = agent.answer_question(question_text, task_id)
+            else:
+                submitted_answer = agent(question_text, task_id)
+
+            # Validate answer quality
+            if submitted_answer and not submitted_answer.startswith("ERROR") and len(submitted_answer.strip()) > 0:
+                successful_answers += 1
+                logger.info(f"✅ Answer generated: {submitted_answer[:100]}...")
+            else:
+                logger.warning(f"⚠️ Poor quality answer: {submitted_answer}")
+
             answers_payload.append({"task_id": task_id, "submitted_answer": submitted_answer})
-            results_log.append({"Task ID": task_id, "Question": question_text, "Submitted Answer": submitted_answer})
+            results_log.append({
+                "Task ID": task_id,
+                "Question": question_text[:200] + "..." if len(question_text) > 200 else question_text,
+                "Submitted Answer": submitted_answer
+            })
+
         except Exception as e:
-             print(f"Error running agent on task {task_id}: {e}")
-             results_log.append({"Task ID": task_id, "Question": question_text, "Submitted Answer": f"AGENT ERROR: {e}"})
+            error_msg = f"AGENT ERROR: {e}"
+            logger.error(f"❌ Error running agent on task {task_id}: {e}")
+            results_log.append({
+                "Task ID": task_id,
+                "Question": question_text[:200] + "..." if len(question_text) > 200 else question_text,
+                "Submitted Answer": error_msg
+            })
+
+    # Log success statistics
+    success_rate = (successful_answers / total_questions) * 100 if total_questions > 0 else 0
+    logger.info(f"📊 Agent performance: {successful_answers}/{total_questions} ({success_rate:.1f}% success rate)")
 
     if not answers_payload:
-        print("Agent did not produce any answers to submit.")
-        return "Agent did not produce any answers to submit.", pd.DataFrame(results_log)
+        error_msg = "Agent did not produce any answers to submit."
+        logger.error(error_msg)
+        return error_msg, pd.DataFrame(results_log)
 
     # 4. Prepare Submission
     submission_data = {"username": username.strip(), "agent_code": agent_code, "answers": answers_payload}
