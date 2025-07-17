@@ -54,6 +54,7 @@ def run_and_submit_all():
     api_url = DEFAULT_API_URL
     questions_url = f"{api_url}/questions"
     submit_url = f"{api_url}/submit"
+    file_url = f"{api_url}/files"
 
     # 1. Instantiate Agent with enhanced capabilities
     try:
@@ -116,7 +117,7 @@ def run_and_submit_all():
     for i, item in enumerate(questions_data):
         task_id = item.get("task_id")
         question_text = item.get("question")
-        full_item = item  # Optional full item for context
+        file_name = item.get("file_name")
 
         if not task_id or question_text is None:
             logger.warning(f"Skipping item with missing task_id or question: {item}")
@@ -124,12 +125,38 @@ def run_and_submit_all():
 
         logger.info(f"📝 Processing question {i+1}/{total_questions}: {task_id}")
         logger.info(f"Question: {question_text[:150]}...")
-        logger.info(f"Full item: {full_item}")
+
+        # Check if there's a file to download
+        downloaded_files = []
+        if file_name and file_name.strip():
+            logger.info(f"📎 File attached: {file_name}")
+            try:
+                # Download the file
+                file_download_url = f"{file_url}/{task_id}"
+                logger.info(f"Downloading file from: {file_download_url}")
+
+                file_response = requests.get(file_download_url, timeout=30)
+                file_response.raise_for_status()
+
+                # Save file temporarily
+                import tempfile
+                temp_dir = tempfile.mkdtemp()
+                file_path = os.path.join(temp_dir, file_name)
+
+                with open(file_path, 'wb') as f:
+                    f.write(file_response.content)
+
+                downloaded_files.append(file_path)
+                logger.info(f"✅ File downloaded successfully: {file_path}")
+
+            except Exception as e:
+                logger.error(f"❌ Failed to download file {file_name}: {e}")
+                # Continue processing without the file
 
         try:
-            # Use enhanced agent calling method
+            # Use enhanced agent calling method with files
             if hasattr(agent, 'process_question'):
-                result = agent.process_question(question_text)
+                result = agent.process_question(question_text, files=downloaded_files)
                 submitted_answer = result.get("answer", "Unable to generate answer")
             else:
                 submitted_answer = agent(question_text, task_id)
@@ -156,6 +183,16 @@ def run_and_submit_all():
                 "Question": question_text[:200] + "..." if len(question_text) > 200 else question_text,
                 "Submitted Answer": error_msg
             })
+
+        # Cleanup downloaded files
+        for file_path in downloaded_files:
+            try:
+                import shutil
+                temp_dir = os.path.dirname(file_path)
+                shutil.rmtree(temp_dir)
+                logger.debug(f"🗑️ Cleaned up temporary file: {file_path}")
+            except Exception as cleanup_error:
+                logger.warning(f"Failed to cleanup file {file_path}: {cleanup_error}")
 
     # Log success statistics
     success_rate = (successful_answers / total_questions) * 100 if total_questions > 0 else 0

@@ -8,6 +8,9 @@ import json
 import time
 import logging
 import re
+import tempfile
+import difflib
+import importlib.util
 from typing import Dict, List, Any
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
@@ -692,6 +695,168 @@ class VideoAnalysisAgent(BaseAgent):
             execution_time=time.time() - start_time
         )
 
+class AudioAnalysisAgent(BaseAgent):
+    """Agent specialized in audio file analysis and speech processing"""
+
+    def __init__(self):
+        super().__init__("AudioAnalysis")
+        self.supported_formats = [".mp3", ".wav", ".m4a", ".ogg", ".flac"]
+
+        # Check for audio processing dependencies
+        self.whisper_available = self._check_whisper()
+
+    def _check_whisper(self) -> bool:
+        """Check if OpenAI Whisper is available for audio transcription"""
+        try:
+            import whisper
+            return True
+        except ImportError:
+            logger.warning("OpenAI Whisper not available for audio transcription")
+            return False
+
+    def _check_audio_format(self, file_path: str) -> bool:
+        """Check if the file format is supported for audio processing"""
+        return any(file_path.lower().endswith(fmt) for fmt in self.supported_formats)
+
+    def _transcribe_audio(self, file_path: str) -> str:
+        """Transcribe audio file using Whisper"""
+        if not self.whisper_available:
+            return "ERROR: Whisper not available for audio transcription"
+
+        try:
+            import whisper
+
+            # Load Whisper model (using base model for balance of speed/accuracy)
+            model = whisper.load_model("base")
+
+            # Transcribe the audio
+            result = model.transcribe(file_path)
+
+            return result["text"]
+
+        except Exception as e:
+            logger.error(f"Audio transcription failed: {e}")
+            return f"ERROR: Audio transcription failed - {e}"
+
+    def _extract_ingredients_from_text(self, text: str, question: str) -> str:
+        """Extract ingredients from transcribed recipe text"""
+        # Common ingredient keywords to help identify ingredients
+        ingredient_indicators = [
+            "cup", "cups", "teaspoon", "teaspoons", "tablespoon", "tablespoons",
+            "pound", "pounds", "ounce", "ounces", "gram", "grams", "liter", "liters",
+            "pinch", "dash", "handful", "bunch", "clove", "cloves", "piece", "pieces"
+        ]
+
+        # Split text into sentences and words
+        sentences = text.split('.')
+        ingredients = set()
+
+        for sentence in sentences:
+            words = sentence.lower().split()
+
+            # Look for measurement indicators that usually precede ingredients
+            for i, word in enumerate(words):
+                if any(indicator in word for indicator in ingredient_indicators):
+                    # Look for the ingredient name after measurements
+                    for j in range(i + 1, min(i + 4, len(words))):
+                        potential_ingredient = words[j].strip(',').strip()
+                        # Filter out common non-ingredient words
+                        if (len(potential_ingredient) > 2 and
+                            potential_ingredient not in ['and', 'or', 'of', 'the', 'a', 'an', 'to', 'for', 'in', 'with']):
+                            # Clean up the ingredient name
+                            clean_ingredient = potential_ingredient.replace(',', '').replace(';', '')
+                            if clean_ingredient:
+                                ingredients.add(clean_ingredient)
+
+        # Additional parsing for direct mentions of ingredients
+        # Look for common ingredient patterns
+        import re
+
+        # Pattern for "add [ingredient]" or "use [ingredient]"
+        action_pattern = r'\b(?:add|use|include|mix|combine|with)\s+(?:some\s+)?(?:fresh\s+)?(?:ripe\s+)?([a-zA-Z\s]+?)(?:\s+(?:and|or|,)|\.|$)'
+        matches = re.findall(action_pattern, text.lower())
+
+        for match in matches:
+            clean_match = match.strip()
+            if len(clean_match) > 2 and clean_match not in ['and', 'or', 'the', 'a', 'an']:
+                ingredients.add(clean_match)
+
+        # Convert to sorted list and return as comma-separated string
+        ingredient_list = sorted(list(ingredients))
+
+        # If no ingredients found, try a simpler approach
+        if not ingredient_list:
+            # Look for food-related words
+            food_words = []
+            words = text.lower().split()
+            for word in words:
+                word = word.strip('.,!?()[]{}')
+                if (len(word) > 3 and
+                    not word.isdigit() and
+                    word not in ['this', 'that', 'with', 'from', 'make', 'recipe', 'need', 'want']):
+                    food_words.append(word)
+
+            # Take unique food words and sort
+            ingredient_list = sorted(list(set(food_words)))
+
+        return ", ".join(ingredient_list) if ingredient_list else "No ingredients could be extracted from the audio"
+
+    def execute(self, request: AgentRequest) -> AgentResponse:
+        """Execute audio analysis task"""
+        start_time = time.time()
+
+        try:
+            question = request.input_data.get("question", "")
+            file_path = request.input_data.get("file_path", "")
+
+            logger.info(f"Processing audio file: {file_path}")
+
+            # Check if file format is supported
+            if not self._check_audio_format(file_path):
+                return self._create_response(
+                    request, "failed", {},
+                    confidence=0.0,
+                    reasoning="File format not supported for audio analysis",
+                    limitations=["Only supports: " + ", ".join(self.supported_formats)],
+                    execution_time=time.time() - start_time
+                )
+
+            # Transcribe the audio
+            transcription = self._transcribe_audio(file_path)
+
+            if transcription.startswith("ERROR"):
+                return self._create_response(
+                    request, "failed", {"error": transcription},
+                    confidence=0.0,
+                    reasoning="Audio transcription failed",
+                    limitations=["Whisper dependency required for audio processing"],
+                    execution_time=time.time() - start_time
+                )
+
+            # Analyze the question to determine what type of extraction is needed
+            if "ingredient" in question.lower() and ("list" in question.lower() or "recipe" in question.lower()):
+                # Extract ingredients specifically
+                result = self._extract_ingredients_from_text(transcription, question)
+            else:
+                # Return full transcription for other types of audio questions
+                result = transcription
+
+            return self._create_response(
+                request, "success", {"result": result, "transcription": transcription},
+                confidence=0.8 if self.whisper_available else 0.3,
+                reasoning="Audio file transcribed and content extracted successfully",
+                limitations=[] if self.whisper_available else ["Advanced audio analysis requires Whisper"],
+                execution_time=time.time() - start_time
+            )
+
+        except Exception as e:
+            return self._create_response(
+                request, "failed", {"error": str(e)},
+                confidence=0.0,
+                reasoning=f"Audio analysis failed: {str(e)}",
+                execution_time=time.time() - start_time
+            )
+
 class FileProcessingAgent(BaseAgent):
     """Agent specialized in processing various file formats"""
 
@@ -980,6 +1145,7 @@ class TaskPlanner:
     def __init__(self):
         self.priority_map = {
             "file_processing": 1,
+            "audio_analysis": 1,
             "image_analysis": 2,
             "video_analysis": 2,
             "web_research": 3,
@@ -1055,9 +1221,16 @@ class TaskPlanner:
         # Add tasks based on requirements
         if analysis.has_files and files:
             for file_path in files:
-                plan.add_task("file_processing",
-                             priority=self.priority_map["file_processing"],
-                             file_path=file_path)
+                # Check if this is an audio file
+                audio_extensions = ['.mp3', '.wav', '.m4a', '.ogg', '.flac']
+                if any(file_path.lower().endswith(ext) for ext in audio_extensions):
+                    plan.add_task("audio_analysis",
+                                 priority=self.priority_map["audio_analysis"],
+                                 file_path=file_path)
+                else:
+                    plan.add_task("file_processing",
+                                 priority=self.priority_map["file_processing"],
+                                 file_path=file_path)
 
         if analysis.has_images and images:
             for image_path in images:
@@ -1113,6 +1286,7 @@ class ExecutionEngine:
             "web_research": WebResearchAgent(),
             "image_analysis": ImageAnalysisAgent(),
             "video_analysis": VideoAnalysisAgent(),
+            "audio_analysis": AudioAnalysisAgent(),
             "file_processing": FileProcessingAgent(),
             "mathematical_reasoning": MathematicalReasoningAgent(),
             "validation": ValidationAgent()
@@ -1355,6 +1529,16 @@ class MasterOrchestrator:
             if file_data.get("success"):
                 answer_parts.append(f"Based on file analysis: {str(file_data.get('content', ''))[:200]}...")
 
+        if "audio_analysis" in responses and responses["audio_analysis"].status == "success":
+            audio_data = responses["audio_analysis"].data
+            if audio_data.get("success"):
+                # For audio, the result is often the direct answer (like ingredient lists)
+                audio_result = str(audio_data.get('result', ''))
+                if len(audio_result) < 500:  # If it's a short answer like ingredient list, use it directly
+                    answer_parts.append(audio_result)
+                else:
+                    answer_parts.append(f"Based on audio analysis: {audio_result[:200]}...")
+
         if not answer_parts:
             return "Unable to determine answer from available information"
 
@@ -1371,6 +1555,7 @@ class MasterOrchestrator:
             "mathematical_reasoning": 0.3,
             "web_research": 0.25,
             "file_processing": 0.2,
+            "audio_analysis": 0.25,
             "image_analysis": 0.15,
             "validation": 0.1
         }
