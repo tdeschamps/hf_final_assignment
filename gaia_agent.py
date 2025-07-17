@@ -128,22 +128,145 @@ class AgentError(Exception):
 # =============================================================================
 
 class BaseAgent(ABC):
-    """Base class for all specialized agents"""
+    """Base class for all specialized agents with LLM integration"""
 
-    def __init__(self, agent_type: str):
+    def __init__(self, agent_type: str, agent_prompt: str):
         self.agent_type = agent_type
+        self.agent_prompt = agent_prompt
         self.llm = self._initialize_llm()
-        logger.info(f"Initialized {agent_type} agent")
+        self.tools = self._initialize_tools()
+        logger.info(f"Initialized {agent_type} agent with LLM: {self.llm is not None}")
 
     def _initialize_llm(self):
         """Initialize LLM for agent"""
         if LANGCHAIN_AVAILABLE and os.getenv("OPENAI_API_KEY"):
+            # Get model from environment variable
+            model_name = os.getenv("GAIA_MODEL", "gpt-4.1-2025-04-14")
             return ChatOpenAI(
-                model="gpt-4.1-2025-04-14",
+                model=model_name,
                 temperature=0.1,
                 api_key=os.getenv("OPENAI_API_KEY")
             )
         return None
+
+    def _initialize_tools(self) -> Dict[str, callable]:
+        """Initialize tools available to this agent"""
+        return {
+            "analyze_text": self._analyze_text_tool,
+            "extract_data": self._extract_data_tool,
+            "format_output": self._format_output_tool,
+            "validate_result": self._validate_result_tool
+        }
+
+    def _analyze_text_tool(self, text: str, analysis_type: str = "general") -> Dict[str, Any]:
+        """Tool for analyzing text content"""
+        return {
+            "word_count": len(text.split()),
+            "char_count": len(text),
+            "analysis_type": analysis_type,
+            "key_phrases": self._extract_key_phrases(text)
+        }
+
+    def _extract_data_tool(self, content: str, data_type: str = "general") -> Dict[str, Any]:
+        """Tool for extracting structured data from content"""
+        extracted = {
+            "data_type": data_type,
+            "extracted_items": [],
+            "confidence": 0.7
+        }
+
+        if data_type == "numbers":
+            numbers = re.findall(r'\d+(?:\.\d+)?', content)
+            extracted["extracted_items"] = [float(n) for n in numbers]
+        elif data_type == "dates":
+            date_patterns = [
+                r'\d{4}-\d{2}-\d{2}',
+                r'\d{1,2}/\d{1,2}/\d{4}',
+                r'[A-Za-z]+ \d{1,2}, \d{4}'
+            ]
+            dates = []
+            for pattern in date_patterns:
+                dates.extend(re.findall(pattern, content))
+            extracted["extracted_items"] = dates
+        elif data_type == "emails":
+            emails = re.findall(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', content)
+            extracted["extracted_items"] = emails
+
+        return extracted
+
+    def _format_output_tool(self, data: Any, format_type: str = "text") -> str:
+        """Tool for formatting output data"""
+        if format_type == "list":
+            if isinstance(data, list):
+                return ", ".join(str(item) for item in data)
+            else:
+                return str(data)
+        elif format_type == "json":
+            return json.dumps(data, indent=2)
+        elif format_type == "clean_text":
+            text = str(data)
+            # Clean up common formatting issues
+            text = re.sub(r'\s+', ' ', text)  # Multiple spaces to single
+            text = text.strip()
+            return text
+        else:
+            return str(data)
+
+    def _validate_result_tool(self, result: Any, validation_type: str = "general") -> Dict[str, Any]:
+        """Tool for validating results"""
+        validation = {
+            "is_valid": True,
+            "confidence": 0.8,
+            "issues": [],
+            "validation_type": validation_type
+        }
+
+        if validation_type == "non_empty":
+            if not result or (isinstance(result, str) and not result.strip()):
+                validation["is_valid"] = False
+                validation["issues"].append("Result is empty")
+        elif validation_type == "numeric":
+            try:
+                float(str(result))
+            except (ValueError, TypeError):
+                validation["is_valid"] = False
+                validation["issues"].append("Result is not numeric")
+        elif validation_type == "list_format":
+            if not isinstance(result, (list, str)):
+                validation["is_valid"] = False
+                validation["issues"].append("Result is not in list format")
+
+        return validation
+
+    def _extract_key_phrases(self, text: str, max_phrases: int = 5) -> List[str]:
+        """Extract key phrases from text"""
+        # Simple key phrase extraction
+        words = text.lower().split()
+        # Filter out common words
+        stop_words = {'the', 'a', 'an', 'and', 'or', 'but', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'up', 'about', 'into', 'through', 'during', 'before', 'after', 'above', 'below', 'between', 'among', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'have', 'has', 'had', 'do', 'does', 'did', 'will', 'would', 'could', 'should', 'may', 'might', 'must', 'can', 'cannot', 'this', 'that', 'these', 'those'}
+        key_words = [word for word in words if len(word) > 3 and word not in stop_words]
+        return key_words[:max_phrases]
+
+    def _call_llm_with_prompt(self, user_input: str, context: Dict[str, Any] = None) -> str:
+        """Call LLM with agent-specific prompt"""
+        if not self.llm:
+            return "LLM not available"
+
+        try:
+            # Prepare context
+            context_str = ""
+            if context:
+                context_str = f"\n\nContext:\n{json.dumps(context, indent=2)}"
+
+            # Create full prompt
+            full_prompt = f"{self.agent_prompt}\n\nUser Request: {user_input}{context_str}"
+
+            messages = [HumanMessage(content=full_prompt)]
+            response = self.llm.invoke(messages)
+            return response.content
+        except Exception as e:
+            logger.error(f"LLM call failed: {e}")
+            return f"LLM processing failed: {str(e)}"
 
     @abstractmethod
     def execute(self, request: AgentRequest) -> AgentResponse:
@@ -174,14 +297,19 @@ class WebResearchAgent(BaseAgent):
     """Agent specialized in web research and information gathering"""
 
     def __init__(self):
-        super().__init__("WebResearch")
+        super().__init__("WebResearch", WEB_RESEARCH_AGENT_PROMPT)
 
     def execute(self, request: AgentRequest) -> AgentResponse:
         start_time = time.time()
 
         try:
+            question = request.input_data.get("question", "")
             query = request.input_data.get("query", "")
             num_results = request.input_data.get("num_results", 5)
+
+            # If no specific query provided, generate one from the question using LLM
+            if not query and question:
+                query = self._generate_search_query(question)
 
             if not SERPAPI_AVAILABLE:
                 return self._create_response(
@@ -191,40 +319,31 @@ class WebResearchAgent(BaseAgent):
                     limitations=["Web search requires SerpAPI key"]
                 )
 
-            search = GoogleSearch({
-                "q": query,
-                "api_key": os.getenv('SERPAPI_API_KEY'),
-                "num": num_results,
-                "hl": "en",
-                "gl": "us"
-            })
-
-            results = search.get_dict()
-
-            if "organic_results" not in results:
+            # Perform search
+            search_results = self._perform_search(query, num_results)
+            if not search_results:
                 return self._create_response(
                     request, "failed", {},
                     confidence=0.0,
                     reasoning="No search results found"
                 )
 
-            processed_results = []
-            for result in results["organic_results"][:num_results]:
-                processed_results.append({
-                    "title": result.get("title", ""),
-                    "snippet": result.get("snippet", ""),
-                    "link": result.get("link", ""),
-                    "relevance_score": self._calculate_relevance(query, result.get("snippet", ""))
-                })
+            # Enhance results with LLM analysis
+            analyzed_results = self._analyze_search_results(question, search_results)
 
-            confidence = min(0.8, len(processed_results) * 0.15)
+            confidence = min(0.9, len(search_results) * 0.15)
 
             return self._create_response(
                 request, "success",
-                data={"results": processed_results, "query": query},
+                data={
+                    "results": analyzed_results,
+                    "query": query,
+                    "original_question": question,
+                    "analysis": analyzed_results.get("analysis", {})
+                },
                 confidence=confidence,
-                reasoning=f"Found {len(processed_results)} relevant search results",
-                sources=[r["link"] for r in processed_results],
+                reasoning=f"Found and analyzed {len(search_results)} relevant search results",
+                sources=[r["link"] for r in search_results],
                 execution_time=time.time() - start_time
             )
 
@@ -236,8 +355,114 @@ class WebResearchAgent(BaseAgent):
                 execution_time=time.time() - start_time
             )
 
+    def _generate_search_query(self, question: str) -> str:
+        """Generate optimal search query using LLM"""
+        if not self.llm:
+            # Fallback: extract key terms
+            return self._extract_search_terms(question)
+
+        try:
+            prompt = f"""
+            Based on this question, generate an optimal search query for finding relevant information:
+
+            Question: {question}
+
+            Provide only the search query, no explanations.
+            """
+
+            query = self._call_llm_with_prompt(prompt)
+            return query.strip().strip('"\'')
+        except Exception as e:
+            logger.warning(f"LLM query generation failed: {e}")
+            return self._extract_search_terms(question)
+
+    def _extract_search_terms(self, question: str) -> str:
+        """Extract search terms from question (fallback method)"""
+        # Remove question words and extract key terms
+        question_words = {'what', 'when', 'where', 'who', 'how', 'why', 'is', 'are', 'was', 'were', 'do', 'does', 'did'}
+        words = question.lower().split()
+        key_terms = [word for word in words if len(word) > 2 and word not in question_words]
+        return " ".join(key_terms[:5])  # Limit to 5 terms
+
+    def _perform_search(self, query: str, num_results: int) -> List[Dict[str, Any]]:
+        """Perform the actual search using SerpAPI"""
+        try:
+            search = GoogleSearch({
+                "q": query,
+                "api_key": os.getenv('SERPAPI_API_KEY'),
+                "num": num_results,
+                "hl": "en",
+                "gl": "us"
+            })
+
+            results = search.get_dict()
+
+            if "organic_results" not in results:
+                return []
+
+            processed_results = []
+            for result in results["organic_results"][:num_results]:
+                processed_results.append({
+                    "title": result.get("title", ""),
+                    "snippet": result.get("snippet", ""),
+                    "link": result.get("link", ""),
+                    "relevance_score": self._calculate_relevance(query, result.get("snippet", ""))
+                })
+
+            return processed_results
+        except Exception as e:
+            logger.error(f"Search execution failed: {e}")
+            return []
+
+    def _analyze_search_results(self, question: str, results: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Analyze search results using LLM to extract relevant information"""
+        if not self.llm or not results:
+            return {"results": results, "analysis": {"method": "basic_ranking"}}
+
+        try:
+            # Prepare results for LLM analysis
+            results_text = ""
+            for i, result in enumerate(results[:3]):  # Analyze top 3 results
+                results_text += f"\nResult {i+1}:\nTitle: {result['title']}\nContent: {result['snippet']}\n"
+
+            analysis_prompt = f"""
+            Question: {question}
+
+            Search Results:
+            {results_text}
+
+            Analyze these search results and provide:
+            1. Which result(s) best answer the question
+            2. Key facts that answer the question
+            3. Confidence level (0-1) in the information found
+            4. Any gaps or limitations in the information
+
+            Format your response as structured information.
+            """
+
+            analysis_response = self._call_llm_with_prompt(analysis_prompt)
+
+            # Extract key information from analysis
+            analysis = {
+                "llm_analysis": analysis_response,
+                "method": "llm_enhanced",
+                "processed_results": len(results)
+            }
+
+            return {
+                "results": results,
+                "analysis": analysis
+            }
+
+        except Exception as e:
+            logger.warning(f"LLM analysis failed: {e}")
+            return {"results": results, "analysis": {"method": "basic_ranking", "error": str(e)}}
+
     def _calculate_relevance(self, query: str, snippet: str) -> float:
         """Calculate relevance score between query and snippet"""
+        if not snippet:
+            return 0.0
+
         query_words = set(query.lower().split())
         snippet_words = set(snippet.lower().split())
         intersection = query_words.intersection(snippet_words)
@@ -247,13 +472,14 @@ class ImageAnalysisAgent(BaseAgent):
     """Agent specialized in image analysis and visual reasoning"""
 
     def __init__(self):
-        super().__init__("ImageAnalysis")
+        super().__init__("ImageAnalysis", IMAGE_ANALYSIS_AGENT_PROMPT)
 
     def execute(self, request: AgentRequest) -> AgentResponse:
         start_time = time.time()
 
         try:
             image_path = request.input_data.get("image_path", "")
+            question = request.input_data.get("question", "")
 
             if not os.path.exists(image_path):
                 return self._create_response(
@@ -263,41 +489,24 @@ class ImageAnalysisAgent(BaseAgent):
                     execution_time=time.time() - start_time
                 )
 
-            # Basic image analysis with PIL
-            try:
-                from PIL import Image
-                img = Image.open(image_path)
+            # Basic image analysis
+            basic_analysis = self._perform_basic_image_analysis(image_path)
 
-                analysis = {
-                    "format": img.format,
-                    "mode": img.mode,
-                    "size": img.size,
-                    "has_transparency": img.mode in ("RGBA", "LA") or "transparency" in img.info,
-                    "file_size": os.path.getsize(image_path)
-                }
+            # Enhanced analysis with LLM if available
+            enhanced_analysis = self._perform_enhanced_image_analysis(image_path, question, basic_analysis)
 
-                # Enhanced analysis if OpenAI available
-                if self.llm and os.getenv("OPENAI_API_KEY"):
-                    analysis.update(self._analyze_with_llm(image_path, ""))
+            # Combine analyses
+            final_analysis = {**basic_analysis, **enhanced_analysis}
 
-                confidence = 0.7 if self.llm else 0.4
+            confidence = 0.8 if self.llm and enhanced_analysis.get("llm_analysis") else 0.5
 
-                return self._create_response(
-                    request, "success",
-                    data=analysis,
-                    confidence=confidence,
-                    reasoning="Image successfully analyzed",
-                    execution_time=time.time() - start_time
-                )
-
-            except ImportError:
-                return self._create_response(
-                    request, "failed", {},
-                    confidence=0.0,
-                    reasoning="PIL library not available for image analysis",
-                    limitations=["Image analysis requires PIL"],
-                    execution_time=time.time() - start_time
-                )
+            return self._create_response(
+                request, "success",
+                data=final_analysis,
+                confidence=confidence,
+                reasoning="Image analysis completed with LLM enhancement" if self.llm else "Basic image analysis completed",
+                execution_time=time.time() - start_time
+            )
 
         except Exception as e:
             return self._create_response(
@@ -307,50 +516,184 @@ class ImageAnalysisAgent(BaseAgent):
                 execution_time=time.time() - start_time
             )
 
-    def _analyze_with_llm(self, image_path: str, context: str) -> Dict[str, Any]:
-        """Enhanced image analysis using LLM vision capabilities"""
-        if not self.llm:
-            return {
-                "description": "LLM not available for enhanced analysis",
-                "objects_detected": [],
-                "text_content": "",
-                "visual_elements": []
+    def _perform_basic_image_analysis(self, image_path: str) -> Dict[str, Any]:
+        """Perform basic image analysis without LLM"""
+        try:
+            from PIL import Image
+            img = Image.open(image_path)
+
+            analysis = {
+                "format": img.format,
+                "mode": img.mode,
+                "size": img.size,
+                "has_transparency": img.mode in ("RGBA", "LA") or "transparency" in img.info,
+                "file_size": os.path.getsize(image_path),
+                "analysis_method": "basic_pil"
             }
 
-        try:
-            # This would implement OpenAI Vision API integration
-            # For now, return a placeholder that acknowledges the prompt would be used
-            prompt = f"""
-{IMAGE_ANALYSIS_AGENT_PROMPT}
+            # Extract basic visual features
+            analysis["visual_features"] = self._extract_visual_features(img)
 
-Image path: {image_path}
-Context: {context}
+            return analysis
 
-Please analyze this image and extract relevant information.
-"""
-
-            # In a full implementation, this would use the OpenAI Vision API
-            # For now, return enhanced placeholder data
+        except ImportError:
             return {
-                "description": "Enhanced analysis with IMAGE_ANALYSIS_AGENT_PROMPT would be applied here",
-                "objects_detected": [],
-                "text_content": "",
-                "visual_elements": [],
-                "prompt_used": "IMAGE_ANALYSIS_AGENT_PROMPT"
+                "analysis_method": "file_info_only",
+                "file_size": os.path.getsize(image_path) if os.path.exists(image_path) else 0,
+                "error": "PIL library not available for image analysis"
             }
         except Exception as e:
             return {
-                "description": f"Enhanced analysis failed: {e}",
-                "objects_detected": [],
-                "text_content": "",
-                "visual_elements": []
+                "analysis_method": "failed",
+                "error": str(e)
             }
+
+    def _extract_visual_features(self, img) -> Dict[str, Any]:
+        """Extract basic visual features from image"""
+        try:
+            # Convert to RGB if needed
+            if img.mode != 'RGB':
+                rgb_img = img.convert('RGB')
+            else:
+                rgb_img = img
+
+            # Basic color analysis
+            colors = rgb_img.getcolors(maxcolors=256*256*256)
+            if colors:
+                dominant_color = max(colors, key=lambda x: x[0])[1]
+                color_count = len(colors)
+            else:
+                dominant_color = None
+                color_count = 0
+
+            # Image characteristics
+            width, height = img.size
+            aspect_ratio = width / height if height > 0 else 0
+
+            return {
+                "dominant_color": dominant_color,
+                "color_count": color_count,
+                "aspect_ratio": round(aspect_ratio, 2),
+                "is_grayscale": img.mode in ('L', 'LA'),
+                "pixel_count": width * height
+            }
+        except Exception as e:
+            return {"extraction_error": str(e)}
+
+    def _perform_enhanced_image_analysis(self, image_path: str, question: str, basic_analysis: Dict) -> Dict[str, Any]:
+        """Perform enhanced image analysis using LLM"""
+        if not self.llm:
+            return {"enhancement_method": "none", "reason": "LLM not available"}
+
+        try:
+            # Prepare context for LLM
+            context = {
+                "image_path": image_path,
+                "basic_analysis": basic_analysis,
+                "specific_question": question
+            }
+
+            # Create enhanced analysis prompt
+            analysis_prompt = f"""
+            I need to analyze an image to answer this question: {question}
+
+            Basic image information:
+            - Format: {basic_analysis.get('format', 'unknown')}
+            - Size: {basic_analysis.get('size', 'unknown')}
+            - Mode: {basic_analysis.get('mode', 'unknown')}
+
+            Based on this image analysis task, provide:
+            1. What specific visual elements should I look for?
+            2. What text content might be present?
+            3. What objects or scenes might be relevant?
+            4. How should I structure the analysis to answer the question?
+
+            Focus on providing actionable analysis steps.
+            """
+
+            llm_guidance = self._call_llm_with_prompt(analysis_prompt, context)
+
+            # Perform text extraction if relevant
+            text_content = self._extract_text_from_image(image_path) if "text" in question.lower() or "read" in question.lower() else ""
+
+            enhanced_analysis = {
+                "llm_analysis": llm_guidance,
+                "enhancement_method": "llm_guided",
+                "text_extraction": text_content,
+                "analysis_focus": self._determine_analysis_focus(question)
+            }
+
+            # If this is a specific question about image content, try to answer it
+            if question and question.strip():
+                answer_attempt = self._attempt_image_question_answer(question, basic_analysis, text_content)
+                enhanced_analysis["question_answer"] = answer_attempt
+
+            return enhanced_analysis
+
+        except Exception as e:
+            return {
+                "enhancement_method": "failed",
+                "error": str(e)
+            }
+
+    def _extract_text_from_image(self, image_path: str) -> str:
+        """Extract text from image using OCR"""
+        try:
+            # Try using pytesseract if available
+            import pytesseract
+            from PIL import Image
+
+            img = Image.open(image_path)
+            text = pytesseract.image_to_string(img)
+            return text.strip()
+        except ImportError:
+            return "OCR not available (pytesseract required)"
+        except Exception as e:
+            return f"Text extraction failed: {str(e)}"
+
+    def _determine_analysis_focus(self, question: str) -> str:
+        """Determine what the analysis should focus on based on the question"""
+        question_lower = question.lower()
+
+        if any(word in question_lower for word in ["text", "read", "writing", "words"]):
+            return "text_extraction"
+        elif any(word in question_lower for word in ["chart", "graph", "data", "number"]):
+            return "data_visualization"
+        elif any(word in question_lower for word in ["object", "thing", "item", "what is"]):
+            return "object_recognition"
+        elif any(word in question_lower for word in ["color", "colours"]):
+            return "color_analysis"
+        else:
+            return "general_analysis"
+
+    def _attempt_image_question_answer(self, question: str, basic_analysis: Dict, text_content: str) -> str:
+        """Attempt to answer a specific question about the image"""
+        if not self.llm:
+            return "Cannot answer specific questions without LLM"
+
+        try:
+            answer_prompt = f"""
+            Question about an image: {question}
+
+            Available image information:
+            - Basic analysis: {json.dumps(basic_analysis, indent=2)}
+            - Extracted text: "{text_content}"
+
+            Based on this information, provide a direct answer to the question.
+            If the information is insufficient, explain what additional analysis would be needed.
+            """
+
+            answer = self._call_llm_with_prompt(answer_prompt)
+            return answer
+
+        except Exception as e:
+            return f"Could not generate answer: {str(e)}"
 
 class VideoAnalysisAgent(BaseAgent):
     """Agent specialized in video content analysis and YouTube quote extraction"""
 
     def __init__(self):
-        super().__init__("VideoAnalysis")
+        super().__init__("VideoAnalysis", VIDEO_ANALYSIS_AGENT_PROMPT)
         self.supported_platforms = ["youtube", "local_file"]
 
         # Check for video processing dependencies
@@ -376,6 +719,79 @@ class VideoAnalysisAgent(BaseAgent):
         except ImportError:
             logger.warning("Whisper not available for audio transcription")
             return False
+
+    def _analyze_video_content_with_llm(self, metadata: Dict, transcript: str, question: str) -> Dict[str, Any]:
+        """Analyze video content using LLM for enhanced understanding"""
+        if not self.llm:
+            return {"analysis_method": "basic", "reason": "LLM not available"}
+
+        try:
+            analysis_prompt = f"""
+            Video metadata: {metadata}
+            Transcript: {transcript[:3000]}...  # Truncate for context window
+
+            Question: {question}
+
+            Please analyze this video content and:
+            1. Provide a comprehensive summary of the video
+            2. Extract key topics and themes discussed
+            3. Identify speakers or participants if mentioned
+            4. Answer the specific question if possible
+            5. Highlight any relevant quotes or important statements
+
+            Focus on providing actionable insights from the video content.
+            """
+
+            analysis_result = self._call_llm_with_prompt(analysis_prompt)
+
+            return {
+                "analysis_method": "llm_enhanced",
+                "llm_analysis": analysis_result,
+                "confidence": 0.85
+            }
+
+        except Exception as e:
+            return {
+                "analysis_method": "failed",
+                "error": str(e)
+            }
+
+    def _enhance_quote_extraction_with_llm(self, transcript: str, target_question: str, found_segments: List[Dict]) -> Dict[str, Any]:
+        """Use LLM to improve quote extraction accuracy"""
+        if not self.llm or not found_segments:
+            return {}
+
+        try:
+            # Prepare context with found segments
+            segments_text = "\n".join([
+                f"Timestamp {seg.get('timestamp', 'unknown')}: {seg.get('text', '')}"
+                for seg in found_segments[:5]  # Limit to first 5 matches
+            ])
+
+            enhancement_prompt = f"""
+            Target question: {target_question}
+
+            Found transcript segments:
+            {segments_text}
+
+            Please help improve the quote extraction by:
+            1. Identifying which segment best matches the target question
+            2. Determining if there's a clear answer or response
+            3. Providing the most relevant quote that answers the question
+            4. Assessing the accuracy of the match (0-100%)
+
+            Return the best quote and explanation of why it matches.
+            """
+
+            enhancement_result = self._call_llm_with_prompt(enhancement_prompt)
+
+            return {
+                "llm_enhancement": enhancement_result,
+                "enhanced": True
+            }
+
+        except Exception as e:
+            return {"enhancement_error": str(e)}
 
     def execute(self, request: AgentRequest) -> AgentResponse:
         start_time = time.time()
@@ -524,7 +940,7 @@ class VideoAnalysisAgent(BaseAgent):
             )
 
     def _find_quote_in_transcript(self, transcript_result: Dict, target_question: str, target_speaker: str, metadata: Dict) -> Dict:
-        """Find specific quote in transcript using fuzzy matching"""
+        """Find specific quote in transcript using fuzzy matching enhanced with LLM"""
 
         import difflib
 
@@ -552,7 +968,8 @@ class VideoAnalysisAgent(BaseAgent):
                     "segment_index": i,
                     "segment": segment,
                     "similarity": similarity,
-                    "text": text
+                    "text": text,
+                    "timestamp": f"{segment.get('start', 0):.1f}s"
                 })
 
         if not question_matches:
@@ -566,7 +983,8 @@ class VideoAnalysisAgent(BaseAgent):
                         "segment_index": i,
                         "segment": segment,
                         "similarity": matches / len(key_words),
-                        "text": segment.get("text", "").strip()
+                        "text": segment.get("text", "").strip(),
+                        "timestamp": f"{segment.get('start', 0):.1f}s"
                     })
 
         if not question_matches:
@@ -579,6 +997,12 @@ class VideoAnalysisAgent(BaseAgent):
 
         # Sort by similarity and find responses
         question_matches.sort(key=lambda x: x["similarity"], reverse=True)
+
+        # Use LLM to enhance quote extraction if available
+        llm_enhancement = self._enhance_quote_extraction_with_llm(
+            transcript_result.get("text", ""), target_question, question_matches
+        )
+
         best_match = question_matches[0]
 
         # Find response in subsequent segments
@@ -599,31 +1023,37 @@ class VideoAnalysisAgent(BaseAgent):
                 })
 
         if not response_candidates:
-            return {
+            result = {
                 "found": False,
                 "reasoning": "Found question but no clear response",
                 "question_found": best_match["text"],
-                "question_timestamp": f"{best_match['segment'].get('start', 0):.1f}s",
+                "question_timestamp": best_match["timestamp"],
                 "similarity": best_match["similarity"]
             }
+        else:
+            # Return the first substantial response
+            best_response = response_candidates[0]
 
-        # Return the first substantial response
-        best_response = response_candidates[0]
+            result = {
+                "found": True,
+                "question": best_match["text"],
+                "question_timestamp": best_match["timestamp"],
+                "question_similarity": best_match["similarity"],
+                "quote": best_response["text"],
+                "response_timestamp": f"{best_response['start']:.1f}s",
+                "speaker": target_speaker if target_speaker else "Unknown Speaker",
+                "confidence_score": min(0.9, best_match["similarity"] * 0.8 + 0.2),
+                "reasoning": f"Found question with {best_match['similarity']:.1%} similarity and located response"
+            }
 
-        return {
-            "found": True,
-            "question": best_match["text"],
-            "question_timestamp": f"{best_match['segment'].get('start', 0):.1f}s",
-            "question_similarity": best_match["similarity"],
-            "quote": best_response["text"],
-            "response_timestamp": f"{best_response['start']:.1f}s",
-            "speaker": target_speaker if target_speaker else "Unknown Speaker",
-            "confidence_score": min(0.9, best_match["similarity"] * 0.8 + 0.2),
-            "reasoning": f"Found question with {best_match['similarity']:.1%} similarity and located response"
-        }
+        # Add LLM enhancement if available
+        if llm_enhancement:
+            result["llm_enhancement"] = llm_enhancement
+
+        return result
 
     def _general_video_analysis(self, video_url: str, metadata: Dict, request: AgentRequest, start_time: float) -> AgentResponse:
-        """General video analysis without specific quote extraction"""
+        """General video analysis with LLM enhancement"""
 
         analysis_data = {
             "video_metadata": metadata,
@@ -632,9 +1062,12 @@ class VideoAnalysisAgent(BaseAgent):
             "processing_capabilities": {
                 "quote_extraction": self.whisper_available,
                 "metadata_extraction": True,
-                "audio_analysis": self.whisper_available
+                "audio_analysis": self.whisper_available,
+                "llm_analysis": bool(self.llm)
             }
         }
+
+        transcript_text = ""
 
         # If Whisper is available, extract basic transcript
         if self.whisper_available:
@@ -662,8 +1095,9 @@ class VideoAnalysisAgent(BaseAgent):
                         model = whisper.load_model("base")
                         result = model.transcribe(actual_audio_path, verbose=False)
 
+                        transcript_text = result.get("text", "")
                         analysis_data["transcript"] = {
-                            "text": result.get("text", ""),
+                            "text": transcript_text,
                             "segments_count": len(result.get("segments", [])),
                             "language": result.get("language", "unknown")
                         }
@@ -671,13 +1105,19 @@ class VideoAnalysisAgent(BaseAgent):
             except Exception as e:
                 analysis_data["transcript_error"] = str(e)
 
-        confidence = 0.7 if self.whisper_available else 0.4
+        # Enhance with LLM analysis if available
+        if self.llm and transcript_text:
+            question = request.input_data.get("question", "Please analyze this video content")
+            llm_analysis = self._analyze_video_content_with_llm(metadata, transcript_text, question)
+            analysis_data["llm_analysis"] = llm_analysis
+
+        confidence = 0.85 if (self.llm and transcript_text) else (0.7 if self.whisper_available else 0.4)
 
         return self._create_response(
             request, "success",
             data=analysis_data,
             confidence=confidence,
-            reasoning="Video metadata and general analysis completed",
+            reasoning="Video metadata and enhanced analysis completed with LLM insights" if self.llm else "Video metadata and general analysis completed",
             sources=[video_url],
             execution_time=time.time() - start_time
         )
@@ -737,7 +1177,7 @@ class AudioAnalysisAgent(BaseAgent):
     """Agent specialized in audio file analysis and speech processing"""
 
     def __init__(self):
-        super().__init__("AudioAnalysis")
+        super().__init__("AudioAnalysis", AUDIO_ANALYSIS_AGENT_PROMPT)
         self.supported_formats = [".mp3", ".wav", ".m4a", ".ogg", ".flac"]
 
         # Check for audio processing dependencies
@@ -776,8 +1216,70 @@ class AudioAnalysisAgent(BaseAgent):
             logger.error(f"Audio transcription failed: {e}")
             return f"ERROR: Audio transcription failed - {e}"
 
+    def _analyze_transcription_with_llm(self, transcription: str, question: str) -> Dict[str, Any]:
+        """Analyze transcription using LLM to extract specific information"""
+        if not self.llm:
+            return {"analysis_method": "basic", "reason": "LLM not available"}
+
+        try:
+            analysis_prompt = f"""
+            Audio transcription: {transcription}
+
+            Question about the audio: {question}
+
+            Please analyze this transcription and:
+            1. Extract the specific information requested in the question
+            2. If it's about ingredients, list them alphabetically and comma-separated
+            3. If it's about a recipe, identify the main components
+            4. Provide a confidence score for your extraction
+
+            Focus on direct extraction of the requested information.
+            """
+
+            analysis_result = self._call_llm_with_prompt(analysis_prompt)
+
+            return {
+                "analysis_method": "llm_enhanced",
+                "llm_analysis": analysis_result,
+                "confidence": 0.8
+            }
+
+        except Exception as e:
+            return {
+                "analysis_method": "failed",
+                "error": str(e)
+            }
+
     def _extract_ingredients_from_text(self, text: str, question: str) -> str:
         """Extract ingredients from transcribed recipe text"""
+        # Use LLM if available for better extraction
+        if self.llm:
+            try:
+                ingredient_prompt = f"""
+                Recipe transcription: {text}
+                Question: {question}
+
+                Extract only the ingredient names (no measurements) from this recipe transcription.
+                Return them as a comma-separated list, alphabetically sorted.
+                Only include actual food ingredients, not cooking actions or utensils.
+
+                Example format: "flour, sugar, eggs, butter"
+                """
+
+                result = self._call_llm_with_prompt(ingredient_prompt)
+                # Clean up the result
+                result = result.strip().strip('"\'')
+                return result
+
+            except Exception as e:
+                logger.warning(f"LLM ingredient extraction failed: {e}")
+                # Fall back to basic extraction
+
+        # Basic extraction method (fallback)
+        return self._basic_ingredient_extraction(text)
+
+    def _basic_ingredient_extraction(self, text: str) -> str:
+        """Basic ingredient extraction without LLM"""
         # Common ingredient keywords to help identify ingredients
         ingredient_indicators = [
             "cup", "cups", "teaspoon", "teaspoons", "tablespoon", "tablespoons",
@@ -807,10 +1309,8 @@ class AudioAnalysisAgent(BaseAgent):
                                 ingredients.add(clean_ingredient)
 
         # Additional parsing for direct mentions of ingredients
-        # Look for common ingredient patterns
-        import re
-
         # Pattern for "add [ingredient]" or "use [ingredient]"
+        import re
         action_pattern = r'\b(?:add|use|include|mix|combine|with)\s+(?:some\s+)?(?:fresh\s+)?(?:ripe\s+)?([a-zA-Z\s]+?)(?:\s+(?:and|or|,)|\.|$)'
         matches = re.findall(action_pattern, text.lower())
 
@@ -871,18 +1371,41 @@ class AudioAnalysisAgent(BaseAgent):
                     execution_time=time.time() - start_time
                 )
 
-            # Analyze the question to determine what type of extraction is needed
+            # Analyze with LLM if available
+            llm_analysis = self._analyze_transcription_with_llm(transcription, question)
+
+            # Determine what type of extraction is needed and perform it
             if "ingredient" in question.lower() and ("list" in question.lower() or "recipe" in question.lower()):
                 # Extract ingredients specifically
                 result = self._extract_ingredients_from_text(transcription, question)
             else:
-                # Return full transcription for other types of audio questions
-                result = transcription
+                # For other questions, try to answer using LLM or return transcription
+                if self.llm:
+                    try:
+                        answer_prompt = f"""
+                        Audio transcription: {transcription}
+                        Question: {question}
+
+                        Based on the transcription, provide a direct answer to the question.
+                        """
+                        result = self._call_llm_with_prompt(answer_prompt)
+                    except Exception:
+                        result = transcription
+                else:
+                    result = transcription
+
+            confidence = 0.9 if self.llm and llm_analysis.get("analysis_method") == "llm_enhanced" else 0.7
 
             return self._create_response(
-                request, "success", {"result": result, "transcription": transcription},
-                confidence=0.8 if self.whisper_available else 0.3,
-                reasoning="Audio file transcribed and content extracted successfully",
+                request, "success",
+                {
+                    "result": result,
+                    "transcription": transcription,
+                    "llm_analysis": llm_analysis,
+                    "processing_method": "whisper + llm" if self.llm else "whisper_only"
+                },
+                confidence=confidence,
+                reasoning="Audio file transcribed and analyzed with LLM enhancement" if self.llm else "Audio file transcribed successfully",
                 limitations=[] if self.whisper_available else ["Advanced audio analysis requires Whisper"],
                 execution_time=time.time() - start_time
             )
@@ -895,27 +1418,97 @@ class AudioAnalysisAgent(BaseAgent):
                 execution_time=time.time() - start_time
             )
 
+
 class FileProcessingAgent(BaseAgent):
-    """Agent specialized in processing various file formats"""
+    """Agent specialized in processing various file formats with LLM enhancement"""
 
     def __init__(self):
-        super().__init__("FileProcessing")
+        super().__init__("FileProcessing", FILE_PROCESSING_AGENT_PROMPT)
+
+    def _analyze_content_with_llm(self, content: str, file_type: str, question: str = "") -> Dict[str, Any]:
+        """Analyze file content using LLM for enhanced insights"""
+        if not self.llm:
+            return {"analysis_method": "basic", "reason": "LLM not available"}
+
+        try:
+            analysis_prompt = f"""
+            File type: {file_type}
+            Content: {content[:2000]}...  # Truncate for context window
+
+            Question: {question if question else "Please analyze this file content"}
+
+            Please analyze this file content and:
+            1. Summarize the main content and purpose
+            2. Extract key information and data points
+            3. Identify any patterns or insights
+            4. Answer the specific question if provided
+            5. Suggest potential use cases or applications
+
+            Provide actionable insights and structured analysis.
+            """
+
+            analysis_result = self._call_llm_with_prompt(analysis_prompt)
+
+            return {
+                "analysis_method": "llm_enhanced",
+                "llm_analysis": analysis_result,
+                "confidence": 0.85
+            }
+
+        except Exception as e:
+            return {
+                "analysis_method": "failed",
+                "error": str(e)
+            }
+
+    def _extract_structured_data_with_llm(self, content: str, data_type: str) -> Dict[str, Any]:
+        """Extract structured data using LLM"""
+        if not self.llm:
+            return {}
+
+        try:
+            extraction_prompt = f"""
+            Data type: {data_type}
+            Content: {content[:1500]}
+
+            Please extract structured information from this {data_type} content:
+            1. Main entities or records
+            2. Key attributes and values
+            3. Relationships between data points
+            4. Data quality assessment
+            5. Statistical summary if applicable
+
+            Format the response as structured data.
+            """
+
+            extraction_result = self._call_llm_with_prompt(extraction_prompt)
+
+            return {
+                "llm_extraction": extraction_result,
+                "extracted": True
+            }
+
+        except Exception as e:
+            return {"extraction_error": str(e)}
 
     def execute(self, request: AgentRequest) -> AgentResponse:
         start_time = time.time()
 
         try:
             file_path = request.input_data.get("file_path", "")
+            question = request.input_data.get("question", "")
 
             if not os.path.exists(file_path):
                 return self._create_response(
                     request, "failed", {},
                     confidence=0.0,
-                    reasoning=f"File not found: {file_path}"
+                    reasoning=f"File not found: {file_path}",
+                    execution_time=time.time() - start_time
                 )
 
             file_ext = os.path.splitext(file_path)[1].lower()
 
+            # Process file based on type
             if file_ext in ['.txt', '.md']:
                 data = self._process_text_file(file_path)
             elif file_ext == '.json':
@@ -927,13 +1520,28 @@ class FileProcessingAgent(BaseAgent):
             else:
                 data = self._process_generic_file(file_path)
 
-            confidence = 0.8 if data.get("success") else 0.2
+            # Enhance with LLM analysis if available and successful
+            if self.llm and data.get("success") and data.get("content"):
+                llm_analysis = self._analyze_content_with_llm(
+                    data["content"], file_ext, question
+                )
+                data["llm_analysis"] = llm_analysis
+
+                # Additional structured extraction for certain file types
+                if file_ext in ['.csv', '.json']:
+                    structured_extraction = self._extract_structured_data_with_llm(
+                        str(data.get("content", ""))[:1000], file_ext
+                    )
+                    if structured_extraction:
+                        data["structured_extraction"] = structured_extraction
+
+            confidence = 0.9 if (self.llm and data.get("success")) else (0.8 if data.get("success") else 0.2)
 
             return self._create_response(
                 request, "success" if data.get("success") else "partial",
                 data=data,
                 confidence=confidence,
-                reasoning=f"Processed {file_ext} file",
+                reasoning=f"Processed {file_ext} file with LLM enhancement" if self.llm else f"Processed {file_ext} file",
                 execution_time=time.time() - start_time
             )
 
@@ -1043,28 +1651,123 @@ class FileProcessingAgent(BaseAgent):
             return {"type": type(data).__name__}
 
 class MathematicalReasoningAgent(BaseAgent):
-    """Agent specialized in mathematical calculations and reasoning"""
+    """Agent specialized in mathematical calculations and reasoning with LLM enhancement"""
 
     def __init__(self):
-        super().__init__("MathematicalReasoning")
+        super().__init__("MathematicalReasoning", MATHEMATICAL_AGENT_PROMPT)
+
+    def _analyze_math_problem_with_llm(self, problem: str) -> Dict[str, Any]:
+        """Analyze mathematical problem using LLM for step-by-step solution"""
+        if not self.llm:
+            return {"analysis_method": "basic", "reason": "LLM not available"}
+
+        try:
+            math_prompt = f"""
+            Mathematical problem: {problem}
+
+            Please solve this mathematical problem step by step:
+            1. Identify the type of problem (algebra, arithmetic, calculus, etc.)
+            2. Break down the problem into smaller steps
+            3. Show the solution process clearly
+            4. Provide the final answer
+            5. Verify the solution if possible
+
+            Be precise and show all work clearly.
+            """
+
+            analysis_result = self._call_llm_with_prompt(math_prompt)
+
+            return {
+                "analysis_method": "llm_enhanced",
+                "llm_solution": analysis_result,
+                "confidence": 0.9
+            }
+
+        except Exception as e:
+            return {
+                "analysis_method": "failed",
+                "error": str(e)
+            }
+
+    def _solve_word_problem_with_llm(self, word_problem: str) -> Dict[str, Any]:
+        """Solve word problems using LLM"""
+        if not self.llm:
+            return {}
+
+        try:
+            word_problem_prompt = f"""
+            Word problem: {word_problem}
+
+            Please solve this word problem:
+            1. Extract the mathematical information from the text
+            2. Identify what we need to find
+            3. Set up the mathematical equation(s)
+            4. Solve step by step
+            5. Interpret the result in the context of the problem
+
+            Show clear reasoning for each step.
+            """
+
+            solution_result = self._call_llm_with_prompt(word_problem_prompt)
+
+            return {
+                "word_problem_solution": solution_result,
+                "solved": True
+            }
+
+        except Exception as e:
+            return {"word_problem_error": str(e)}
 
     def execute(self, request: AgentRequest) -> AgentResponse:
         start_time = time.time()
 
         try:
             expression = request.input_data.get("expression", "")
+            problem_type = request.input_data.get("type", "calculation")
 
-            result = self._safe_calculate(expression)
+            # Handle different types of mathematical problems
+            if problem_type == "word_problem" or len(expression.split()) > 10:
+                # Likely a word problem - use LLM for comprehensive solution
+                llm_solution = self._solve_word_problem_with_llm(expression)
 
-            confidence = 0.9 if result.get("success") else 0.1
+                # Also try basic calculation if there's a clear expression
+                basic_result = None
+                if any(op in expression for op in ['+', '-', '*', '/', '=']):
+                    basic_result = self._safe_calculate(expression)
 
-            return self._create_response(
-                request, "success" if result.get("success") else "failed",
-                data=result,
-                confidence=confidence,
-                reasoning=result.get("reasoning", "Mathematical calculation"),
-                execution_time=time.time() - start_time
-            )
+                confidence = 0.85 if llm_solution.get("solved") else 0.3
+
+                return self._create_response(
+                    request, "success" if llm_solution.get("solved") else "partial",
+                    data={
+                        "llm_solution": llm_solution,
+                        "basic_calculation": basic_result,
+                        "problem_type": "word_problem"
+                    },
+                    confidence=confidence,
+                    reasoning="Word problem solved with LLM assistance" if llm_solution.get("solved") else "Attempted word problem solution",
+                    execution_time=time.time() - start_time
+                )
+            else:
+                # Direct mathematical expression
+                basic_result = self._safe_calculate(expression)
+
+                # Enhance with LLM analysis
+                llm_analysis = self._analyze_math_problem_with_llm(expression)
+
+                confidence = 0.95 if (basic_result.get("success") and self.llm) else (0.9 if basic_result.get("success") else 0.1)
+
+                return self._create_response(
+                    request, "success" if basic_result.get("success") else "failed",
+                    data={
+                        "calculation_result": basic_result,
+                        "llm_analysis": llm_analysis,
+                        "problem_type": "calculation"
+                    },
+                    confidence=confidence,
+                    reasoning=basic_result.get("reasoning", "Mathematical calculation with LLM enhancement"),
+                    execution_time=time.time() - start_time
+                )
 
         except Exception as e:
             return self._create_response(
@@ -1112,10 +1815,86 @@ class MathematicalReasoningAgent(BaseAgent):
             }
 
 class ValidationAgent(BaseAgent):
-    """Agent specialized in fact-checking and validation"""
+    """Agent specialized in fact-checking and validation with LLM enhancement"""
 
     def __init__(self):
-        super().__init__("Validation")
+        super().__init__("Validation", FACT_CHECKING_AND_VALIDATION_AGENT_PROMPT)
+
+    def _validate_claim_with_llm(self, claim: str, evidence: List[str], sources: List[str]) -> Dict[str, Any]:
+        """Use LLM for comprehensive fact-checking and validation"""
+        if not self.llm:
+            return {"analysis_method": "basic", "reason": "LLM not available"}
+
+        try:
+            # Prepare evidence and sources context
+            evidence_text = "\n".join([f"Evidence {i+1}: {ev}" for i, ev in enumerate(evidence)])
+            sources_text = "\n".join([f"Source {i+1}: {src}" for i, src in enumerate(sources)])
+
+            validation_prompt = f"""
+            Claim to validate: {claim}
+
+            Available evidence:
+            {evidence_text}
+
+            Sources:
+            {sources_text}
+
+            Please perform a comprehensive fact-check analysis:
+            1. Assess the validity of the claim based on provided evidence
+            2. Identify any contradictions or supporting information
+            3. Evaluate the credibility of sources
+            4. Determine if more evidence is needed
+            5. Provide a confidence score (0-100%) for the claim's validity
+            6. Suggest additional verification steps if needed
+
+            Be thorough and objective in your analysis.
+            """
+
+            validation_result = self._call_llm_with_prompt(validation_prompt)
+
+            return {
+                "analysis_method": "llm_enhanced",
+                "llm_validation": validation_result,
+                "confidence": 0.85
+            }
+
+        except Exception as e:
+            return {
+                "analysis_method": "failed",
+                "error": str(e)
+            }
+
+    def _cross_reference_with_llm(self, claim: str, multiple_sources: List[str]) -> Dict[str, Any]:
+        """Cross-reference claim across multiple sources using LLM"""
+        if not self.llm or len(multiple_sources) < 2:
+            return {}
+
+        try:
+            sources_analysis_prompt = f"""
+            Claim: {claim}
+
+            Multiple sources to analyze:
+            {chr(10).join([f"Source {i+1}: {src}" for i, src in enumerate(multiple_sources)])}
+
+            Please cross-reference this claim across all sources:
+            1. Compare how each source addresses the claim
+            2. Identify agreements and discrepancies
+            3. Assess the reliability of each source
+            4. Determine the overall consensus
+            5. Flag any potential biases or inconsistencies
+
+            Provide a comprehensive cross-reference analysis.
+            """
+
+            cross_ref_result = self._call_llm_with_prompt(sources_analysis_prompt)
+
+            return {
+                "cross_reference_analysis": cross_ref_result,
+                "sources_compared": len(multiple_sources)
+            }
+
+        except Exception as e:
+            return {"cross_reference_error": str(e)}
 
     def execute(self, request: AgentRequest) -> AgentResponse:
         start_time = time.time()
@@ -1125,13 +1904,36 @@ class ValidationAgent(BaseAgent):
             evidence = request.input_data.get("evidence", [])
             sources = request.input_data.get("sources", [])
 
-            validation_result = self._validate_claim(claim, evidence, sources)
+            # Basic validation
+            basic_validation = self._validate_claim(claim, evidence, sources)
+
+            # Enhanced LLM validation
+            llm_validation = self._validate_claim_with_llm(claim, evidence, sources)
+
+            # Cross-reference analysis if multiple sources
+            cross_reference = self._cross_reference_with_llm(claim, sources)
+
+            # Combine results for final assessment
+            final_confidence = basic_validation.get("confidence", 0.5)
+            if llm_validation.get("analysis_method") == "llm_enhanced":
+                # Weight LLM analysis more heavily
+                final_confidence = (final_confidence * 0.3) + (llm_validation.get("confidence", 0.5) * 0.7)
+
+            validation_result = {
+                **basic_validation,
+                "llm_validation": llm_validation,
+                "final_confidence": final_confidence,
+                "enhanced_analysis": bool(self.llm)
+            }
+
+            if cross_reference:
+                validation_result["cross_reference"] = cross_reference
 
             return self._create_response(
                 request, "success",
                 data=validation_result,
-                confidence=validation_result.get("confidence", 0.5),
-                reasoning=validation_result.get("reasoning", "Validation completed"),
+                confidence=final_confidence,
+                reasoning="Comprehensive validation with LLM fact-checking" if self.llm else "Basic validation completed",
                 sources=sources,
                 execution_time=time.time() - start_time
             )
