@@ -1,50 +1,57 @@
 import os
 import gradio as gr
 import requests
-import inspect
 import pandas as pd
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+# Import our new agent
+try:
+    from gaia_agent import create_gaia_agent, OPENAI_AVAILABLE, ANTHROPIC_AVAILABLE, SERPAPI_AVAILABLE, TOOLS_AVAILABLE
+    AGENT_AVAILABLE = True
+except ImportError as e:
+    print(f"Warning: Could not import gaia_agent: {e}")
+    AGENT_AVAILABLE = False
+    # Fallback checks
+    OPENAI_AVAILABLE = False
+    ANTHROPIC_AVAILABLE = False
+    SERPAPI_AVAILABLE = False
+    TOOLS_AVAILABLE = False
 
 # (Keep Constants as is)
 # --- Constants ---
 DEFAULT_API_URL = "https://agents-course-unit4-scoring.hf.space"
 
-# --- Basic Agent Definition ---
-# ----- THIS IS WERE YOU CAN BUILD WHAT YOU WANT ------
-class BasicAgent:
-    def __init__(self):
-        print("BasicAgent initialized.")
-    def __call__(self, question: str) -> str:
-        print(f"Agent received question (first 50 chars): {question[:50]}...")
-        fixed_answer = "This is a default answer."
-        print(f"Agent returning fixed answer: {fixed_answer}")
-        return fixed_answer
-
-def run_and_submit_all( profile: gr.OAuthProfile | None):
+def run_and_submit_all():
     """
-    Fetches all questions, runs the BasicAgent on them, submits all answers,
+    Fetches all questions, runs the GAIAAgent on them, submits all answers,
     and displays the results.
     """
-    # --- Determine HF Space Runtime URL and Repo URL ---
-    space_id = os.getenv("SPACE_ID") # Get the SPACE_ID for sending link to the code
+    # For local testing, we'll use a placeholder profile
+    username = "test_user"
 
-    if profile:
-        username= f"{profile.username}"
-        print(f"User logged in: {username}")
-    else:
-        print("User not logged in.")
-        return "Please Login to Hugging Face with the button.", None
+    # --- Determine HF Space Runtime URL and Repo URL ---
+    space_id = os.getenv("SPACE_ID", "test-space") # Get the SPACE_ID for sending link to the code
+
+    print(f"User: {username}")
 
     api_url = DEFAULT_API_URL
     questions_url = f"{api_url}/questions"
     submit_url = f"{api_url}/submit"
 
-    # 1. Instantiate Agent ( modify this part to create your agent)
+    # 1. Instantiate Agent
     try:
-        agent = BasicAgent()
+        if AGENT_AVAILABLE:
+            agent = create_gaia_agent()
+        else:
+            return "GAIA Agent not available. Please install missing dependencies.", None
     except Exception as e:
         print(f"Error instantiating agent: {e}")
         return f"Error initializing agent: {e}", None
-    # In the case of an app running as a hugging Face space, this link points toward your codebase ( usefull for others so please keep it public)
+
+    # In the case of an app running as a hugging Face space, this link points toward your codebase
     agent_code = f"https://huggingface.co/spaces/{space_id}/tree/main"
     print(agent_code)
 
@@ -80,7 +87,7 @@ def run_and_submit_all( profile: gr.OAuthProfile | None):
             print(f"Skipping item with missing task_id or question: {item}")
             continue
         try:
-            submitted_answer = agent(question_text)
+            submitted_answer = agent(question_text, task_id)
             answers_payload.append({"task_id": task_id, "submitted_answer": submitted_answer})
             results_log.append({"Task ID": task_id, "Question": question_text, "Submitted Answer": submitted_answer})
         except Exception as e:
@@ -91,7 +98,7 @@ def run_and_submit_all( profile: gr.OAuthProfile | None):
         print("Agent did not produce any answers to submit.")
         return "Agent did not produce any answers to submit.", pd.DataFrame(results_log)
 
-    # 4. Prepare Submission 
+    # 4. Prepare Submission
     submission_data = {"username": username.strip(), "agent_code": agent_code, "answers": answers_payload}
     status_update = f"Agent finished. Submitting {len(answers_payload)} answers for user '{username}'..."
     print(status_update)
@@ -142,23 +149,70 @@ def run_and_submit_all( profile: gr.OAuthProfile | None):
 
 # --- Build Gradio Interface using Blocks ---
 with gr.Blocks() as demo:
-    gr.Markdown("# Basic Agent Evaluation Runner")
+    gr.Markdown("# Advanced GAIA Agent Evaluation Runner")
     gr.Markdown(
         """
         **Instructions:**
 
-        1.  Please clone this space, then modify the code to define your agent's logic, the tools, the necessary packages, etc ...
-        2.  Log in to your Hugging Face account using the button below. This uses your HF username for submission.
-        3.  Click 'Run Evaluation & Submit All Answers' to fetch questions, run your agent, submit answers, and see the score.
+        1.  **Setup**: Clone this space and add your API keys to `.env` file:
+            - `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (required for AI reasoning)
+            - `SERPAPI_API_KEY` (optional, for web search capabilities)
+
+        2.  **Customize**: Modify the `AdvancedGAIAAgent` class to implement your own tools and reasoning logic.
+
+        3.  **Login**: Use the Hugging Face login button below.
+
+        4.  **Run**: Click 'Run Evaluation & Submit All Answers' to test on all GAIA questions.
+
+        **Agent Capabilities:**
+        - ✅ File download and analysis (PDF, DOCX, images, etc.)
+        - ✅ Web search for current information
+        - ✅ Mathematical calculations
+        - ✅ AI-powered reasoning with OpenAI GPT or Anthropic Claude
+        - ✅ Multi-step problem solving
 
         ---
-        **Disclaimers:**
-        Once clicking on the "submit button, it can take quite some time ( this is the time for the agent to go through all the questions).
-        This space provides a basic setup and is intentionally sub-optimal to encourage you to develop your own, more robust solution. For instance for the delay process of the submit button, a solution could be to cache the answers and submit in a seperate action or even to answer the questions in async.
+        **Configuration Status:**
         """
     )
 
-    gr.LoginButton()
+    # Show configuration status
+    config_status = []
+    if OPENAI_AVAILABLE and os.getenv("OPENAI_API_KEY"):
+        config_status.append("✅ OpenAI API configured")
+    elif OPENAI_AVAILABLE:
+        config_status.append("⚠️ OpenAI available but API key missing")
+    else:
+        config_status.append("❌ OpenAI not available")
+
+    if ANTHROPIC_AVAILABLE and os.getenv("ANTHROPIC_API_KEY"):
+        config_status.append("✅ Anthropic API configured")
+    elif ANTHROPIC_AVAILABLE:
+        config_status.append("⚠️ Anthropic available but API key missing")
+    else:
+        config_status.append("❌ Anthropic not available")
+
+    if SERPAPI_AVAILABLE and os.getenv("SERPAPI_API_KEY"):
+        config_status.append("✅ SerpAPI configured")
+    elif SERPAPI_AVAILABLE:
+        config_status.append("⚠️ SerpAPI available but key missing")
+    else:
+        config_status.append("❌ SerpAPI not available")
+
+    if TOOLS_AVAILABLE:
+        config_status.append("✅ File processing tools available")
+    else:
+        config_status.append("❌ Some tool libraries missing")
+
+    gr.Markdown("\n".join(config_status))
+
+    if not any([OPENAI_AVAILABLE and os.getenv("OPENAI_API_KEY"),
+                ANTHROPIC_AVAILABLE and os.getenv("ANTHROPIC_API_KEY")]):
+        gr.Markdown("**⚠️ Warning: No AI API keys configured. Agent will not work properly.**")
+
+    # Note: Login button is commented out for local testing
+    # Uncomment for deployment on Hugging Face Spaces
+    # gr.LoginButton()
 
     run_button = gr.Button("Run Evaluation & Submit All Answers")
 
@@ -168,6 +222,7 @@ with gr.Blocks() as demo:
 
     run_button.click(
         fn=run_and_submit_all,
+        inputs=[],
         outputs=[status_output, results_table]
     )
 
