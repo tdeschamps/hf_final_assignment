@@ -601,6 +601,7 @@ class ImageAnalysisAgent(BaseAgent):
             - Format: {basic_analysis.get('format', 'unknown')}
             - Size: {basic_analysis.get('size', 'unknown')}
             - Mode: {basic_analysis.get('mode', 'unknown')}
+            - Analysis focus: {self._determine_analysis_focus(question)}
 
             Based on this image analysis task, provide:
             1. What specific visual elements should I look for?
@@ -608,7 +609,12 @@ class ImageAnalysisAgent(BaseAgent):
             3. What objects or scenes might be relevant?
             4. How should I structure the analysis to answer the question?
 
-            Focus on providing actionable analysis steps.
+            Special considerations:
+            - If this is chess-related: Focus on board position, piece identification, game state
+            - If this involves spatial reasoning: Consider positioning, relationships, patterns
+            - If this requires counting: Look for systematic approaches to identify and count elements
+
+            Focus on providing actionable analysis steps that will lead to a complete answer.
             """
 
             llm_guidance = self._call_llm_with_prompt(analysis_prompt, context)
@@ -628,11 +634,121 @@ class ImageAnalysisAgent(BaseAgent):
                 answer_attempt = self._attempt_image_question_answer(question, basic_analysis, text_content)
                 enhanced_analysis["question_answer"] = answer_attempt
 
+            # Add specialized chess analysis if detected
+            if enhanced_analysis.get("analysis_focus") == "chess_analysis":
+                chess_analysis = self._perform_chess_analysis(question, basic_analysis, text_content)
+                enhanced_analysis["chess_analysis"] = chess_analysis
+
             return enhanced_analysis
 
         except Exception as e:
             return {
                 "enhancement_method": "failed",
+                "error": str(e)
+            }
+
+    def _get_visual_content_description(self, basic_analysis: Dict, analysis_focus: str, question: str) -> str:
+        """Generate detailed visual content description using LLM"""
+        if not self.llm:
+            return "Visual content analysis not available without LLM"
+
+        try:
+            # Create specialized prompts based on analysis focus
+            if analysis_focus == "chess_analysis":
+                visual_prompt = f"""
+                Analyze this chess image based on the following information:
+                - Image format: {basic_analysis.get('format', 'unknown')}
+                - Image size: {basic_analysis.get('size', 'unknown')}
+                - Visual features: {basic_analysis.get('visual_features', {})}
+
+                Question: {question}
+
+                For chess analysis, please describe:
+                1. Board orientation and perspective (if identifiable from image properties)
+                2. Likely piece arrangement patterns based on visual characteristics
+                3. Color distribution that might indicate piece positions
+                4. Any text or notation visible that could help understand the position
+                5. Overall board state assessment
+
+                Focus on visual elements that would help answer the specific chess question.
+                """
+            else:
+                visual_prompt = f"""
+                Analyze this image for the question: {question}
+
+                Image information:
+                - Format: {basic_analysis.get('format', 'unknown')}
+                - Size: {basic_analysis.get('size', 'unknown')}
+                - Visual features: {basic_analysis.get('visual_features', {})}
+                - Analysis focus: {analysis_focus}
+
+                Provide a detailed description of what visual elements would be relevant for answering this question.
+                """
+
+            description = self._call_llm_with_prompt(visual_prompt)
+            return description
+
+        except Exception as e:
+            return f"Visual content analysis failed: {str(e)}"
+
+    def _perform_chess_analysis(self, question: str, basic_analysis: Dict, text_content: str) -> Dict[str, Any]:
+        """Specialized chess analysis using LLM with chess domain knowledge"""
+        if not self.llm:
+            return {"analysis_method": "basic", "reason": "LLM not available for chess analysis"}
+
+        try:
+            chess_prompt = f"""
+            You are analyzing a chess position image to answer this question: {question}
+
+            Available information:
+            - Image format: {basic_analysis.get('format', 'unknown')}
+            - Image size: {basic_analysis.get('size', 'unknown')}
+            - Visual features: {basic_analysis.get('visual_features', {})}
+            - Extracted text/notation: "{text_content}"
+
+            For chess analysis, please provide:
+
+            1. BOARD ASSESSMENT:
+               - Determine board orientation (White/Black at bottom)
+               - Identify overall position characteristics
+               - Note any visible notation or coordinates
+
+            2. PIECE ANALYSIS:
+               - Systematically analyze each square if possible
+               - Identify piece types and colors
+               - Look for piece patterns that suggest specific positions
+
+            3. GAME STATE EVALUATION:
+               - Assess if any pieces appear to be in check
+               - Look for potential checkmate patterns
+               - Identify any special positions (castling rights, en passant, etc.)
+
+            4. SPECIFIC QUESTION RESPONSE:
+               - Address the exact question asked
+               - Provide reasoning based on visual analysis
+               - Note any limitations in the analysis
+
+            5. CONFIDENCE ASSESSMENT:
+               - Rate confidence in the analysis (0-100%)
+               - Identify what elements are clear vs uncertain
+               - Suggest what additional information would improve accuracy
+
+            Focus on providing a detailed, systematic analysis that directly answers the question.
+            If the image quality or angle makes certain determinations difficult, explicitly note these limitations.
+            """
+
+            chess_analysis = self._call_llm_with_prompt(chess_prompt)
+
+            return {
+                "method": "specialized_chess_analysis",
+                "analysis": chess_analysis,
+                "confidence": 0.85,
+                "focus_areas": ["board_orientation", "piece_identification", "game_state", "position_analysis"]
+            }
+
+        except Exception as e:
+            return {
+                "method": "failed",
                 "error": str(e)
             }
 
@@ -655,7 +771,9 @@ class ImageAnalysisAgent(BaseAgent):
         """Determine what the analysis should focus on based on the question"""
         question_lower = question.lower()
 
-        if any(word in question_lower for word in ["text", "read", "writing", "words"]):
+        if any(word in question_lower for word in ["chess", "board", "piece", "king", "queen", "knight", "bishop", "rook", "pawn", "checkmate", "move", "position"]):
+            return "chess_analysis"
+        elif any(word in question_lower for word in ["text", "read", "writing", "words"]):
             return "text_extraction"
         elif any(word in question_lower for word in ["chart", "graph", "data", "number"]):
             return "data_visualization"
@@ -672,14 +790,23 @@ class ImageAnalysisAgent(BaseAgent):
             return "Cannot answer specific questions without LLM"
 
         try:
+            # Determine analysis focus to customize the approach
+            analysis_focus = self._determine_analysis_focus(question)
+
+            # Get visual content description
+            visual_description = self._get_visual_content_description(basic_analysis, analysis_focus, question)
+
             answer_prompt = f"""
             Question about an image: {question}
 
             Available image information:
             - Basic analysis: {json.dumps(basic_analysis, indent=2)}
             - Extracted text: "{text_content}"
+            - Visual content analysis: {visual_description}
+            - Analysis focus: {analysis_focus}
 
-            Based on this information, provide a direct answer to the question.
+            Based on this comprehensive information, provide a direct answer to the question.
+            If this is a chess-related question, focus on board position, piece identification, and game state analysis.
             If the information is insufficient, explain what additional analysis would be needed.
             """
 

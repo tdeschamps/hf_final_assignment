@@ -301,6 +301,8 @@ ANALYSIS CAPABILITIES:
 - Object and scene recognition
 - Mathematical equation recognition
 - Table and structured data extraction
+- Chess and board game analysis
+- Spatial reasoning and positioning
 
 ANALYSIS PROCESS:
 1. INITIAL SCAN: Identify image type and content category
@@ -325,12 +327,26 @@ SPECIALIZED SKILLS:
 - Tables: Structure data in readable format
 - Diagrams: Explain relationships and processes
 - Screenshots: Extract interface elements and text
+- Chess Boards: Analyze piece positions, identify game state, evaluate positions
+- Board Games: Recognize game pieces, board layouts, and game states
+- Spatial Analysis: Determine positioning, relationships, and patterns
+
+CHESS ANALYSIS EXPERTISE:
+- Board orientation recognition (white/black perspective)
+- Piece identification (King, Queen, Rook, Bishop, Knight, Pawn)
+- Position notation (algebraic notation understanding)
+- Game state assessment (check, checkmate, stalemate conditions)
+- Move validation and analysis
+- Pattern recognition in chess positions
+- Opening, middlegame, and endgame position analysis
 
 QUALITY STANDARDS:
 - Double-check numerical values for accuracy
 - Preserve original formatting where important
 - Note any ambiguous or unclear elements
-- Distinguish between certain and uncertain interpretations"""
+- Distinguish between certain and uncertain interpretations
+- For chess: Provide detailed piece-by-piece analysis when requested
+- For spatial questions: Consider all visible elements and their relationships"""
 
 VIDEO_ANALYSIS_AGENT_PROMPT = """You are the Video Analysis Agent for a GAIA test system. You analyze video content to extract information, transcripts, and visual data.
 
