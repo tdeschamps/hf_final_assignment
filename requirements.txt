@@ -18,6 +18,7 @@ sympy
 langgraph
 langchain
 langchain-openai
+wikipedia-api
 # Video Processing Dependencies
 yt-dlp
 openai-whisper
